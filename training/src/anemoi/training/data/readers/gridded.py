@@ -40,8 +40,8 @@ class GriddedDataReader(BaseAnemoiReader):
 
     @property
     def grid_size(self) -> int:
-        """Return dataset grid size."""
-        return self.data.shape[-1]
+        """Return dataset grid size as a Python integer."""
+        return int(self.data.shape[-1])
 
     @property
     def supporting_arrays(self) -> dict:
