@@ -10,7 +10,9 @@
 import pytest
 from pydantic import ValidationError
 
+from anemoi.models.schemas.decoder import GraphTransformerDecoderSchema
 from anemoi.models.schemas.decoder import TransformerDecoderSchema
+from anemoi.models.schemas.encoder import GraphTransformerEncoderSchema
 from anemoi.models.schemas.encoder import TransformerEncoderSchema
 
 MAPPERS = {
@@ -45,3 +47,30 @@ def test_transformer_mapper_accepts_its_own_fields(schema) -> None:
 def test_transformer_mapper_refuses_fields_it_does_not_know(schema) -> None:
     with pytest.raises(ValidationError, match="num_head"):
         schema(**_mapper_config(MAPPERS[schema], num_head=4))
+
+
+@pytest.mark.parametrize(
+    ("schema", "mapper_name"),
+    [
+        (GraphTransformerEncoderSchema, "GraphTransformerForwardMapper"),
+        (GraphTransformerDecoderSchema, "GraphTransformerBackwardMapper"),
+    ],
+)
+def test_graph_transformer_mapper_depth(schema, mapper_name) -> None:
+    config = {
+        "_target_": f"anemoi.models.layers.mapper.{mapper_name}",
+        "num_channels": 32,
+        "num_chunks": 1,
+        "num_heads": 4,
+        "mlp_hidden_ratio": 4,
+        "qk_norm": False,
+        "cpu_offload": False,
+    }
+    if schema is GraphTransformerDecoderSchema:
+        config["initialise_data_extractor_zero"] = False
+
+    assert schema(**config).num_layers == 1
+    assert schema(**config, num_layers=3).model_dump(by_alias=True)["num_layers"] == 3
+    for invalid_depth in (0, -1, 1.5, True):
+        with pytest.raises(ValidationError, match="num_layers"):
+            schema(**config, num_layers=invalid_depth)

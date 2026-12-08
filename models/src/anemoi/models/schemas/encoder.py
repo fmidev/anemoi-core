@@ -9,7 +9,7 @@
 
 from typing import Any, Literal, Optional, Union
 
-from pydantic import ConfigDict, Field, NonNegativeFloat, NonNegativeInt, model_validator
+from pydantic import ConfigDict, Field, NonNegativeFloat, NonNegativeInt, PositiveInt, model_validator
 
 from .common_components import (
     GNNModelComponent,
@@ -37,6 +37,8 @@ class GraphTransformerEncoderSchema(TransformerModelComponent):
     "Graph Transfromer Encoder object from anemoi.models.layers.mapper."
     num_channels: NonNegativeInt = Field(example=512)
     "Hidden dimension of the Graph Transformer encoder. Default to 512."
+    num_layers: PositiveInt = Field(default=1, strict=True)
+    "Number of graph transformer mapper blocks. Default to 1."
     trainable_size: NonNegativeInt = Field(default=0, example=8)
     "Size of trainable parameters vector. Default to 0."
     sub_graph_edge_attributes: list[str] = Field(default_factory=list)
