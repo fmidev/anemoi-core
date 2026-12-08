@@ -141,6 +141,12 @@ choose stable, descriptive names.
    Note that ``num_channels`` is configured **per mapper** (and on the
    processor), not once at the top level of the model schema.
 
+``num_layers``
+   For Graph Transformer encoders and decoders, set ``num_layers`` in each group's
+   ``mapper`` configuration to choose its depth independently. It defaults to 1.
+   Each block has its own weights and refines the destination features using the
+   same source features and graph. This does not change the processor depth.
+
 .. note::
 
    All datasets encoded by the same encoder group must produce latents
