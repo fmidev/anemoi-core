@@ -41,6 +41,8 @@ def create_reader(config: dict | DictConfig) -> DataReader:
     trajectory_config = _as_dict(reader_config.pop("trajectory", None))
 
     if trajectory_config is not None:
+        if excluded_target_hours:
+            raise ValueError("excluded_target_hours is only supported for native gridded readers")
         sampling = _as_dict(trajectory_config.get("sampling")) if isinstance(trajectory_config, dict) else None
         LOGGER.info("Creating TrajectoryDataReader...")
         return TrajectoryDataReader(
@@ -49,6 +51,8 @@ def create_reader(config: dict | DictConfig) -> DataReader:
         )
 
     if "window" in reader_config["dataset_config"] and "frequency" in reader_config["dataset_config"]:
+        if excluded_target_hours:
+            raise ValueError("excluded_target_hours is only supported for native gridded readers")
         LOGGER.info("Creating TabularDataReader...")
         return TabularDataReader(**reader_config)
 
