@@ -14,6 +14,8 @@ from pydantic import Field, PositiveFloat, PositiveInt, model_validator
 
 from anemoi.utils.schemas import BaseModel
 
+from .patch_slots import PatchSlotEdgeSchema
+
 
 class KNNEdgeSchema(BaseModel):
     target_: Literal["anemoi.graphs.edges.KNNEdges", "anemoi.graphs.edges.ReversedKNNEdges"] = Field(
@@ -135,12 +137,6 @@ class EdgeAttributeSchema(BaseModel):
     "Edge attributes object from anemoi.graphs.edges."
     norm: Literal["unit-max", "l1", "l2", "unit-sum", "unit-std"] = Field(example="unit-std")
     "Normalisation method applied to the edge attribute."
-
-
-class PatchSlotEdgeSchema(BaseModel):
-    target_: Literal["anemoi.graphs.edges.builders.patch_slots.PatchSlotEdges"] = Field(..., alias="_target_")
-    token_resolution: Literal[6, 7]
-    reverse: bool = False
 
 
 EdgeBuilderSchemas = Annotated[
