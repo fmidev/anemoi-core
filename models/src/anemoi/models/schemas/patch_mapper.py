@@ -27,3 +27,4 @@ class PatchScatterMapperSchema(PointWiseMapperComponent):
     num_channels: NonNegativeInt
     num_slots: Literal[7, 19]
     sub_graph_edge_attributes: list[str] = Field(default_factory=lambda: ["patch_geometry"])
+    zero_init: bool = False

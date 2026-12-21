@@ -67,13 +67,15 @@ class PatchGatherMapper(BaseMapper):
 class PatchScatterMapper(BaseMapper):
     """Project token latents to their slots and average on the data grid."""
 
-    def __init__(self, *, num_slots, num_channels, edge_dim, **kwargs):
+    def __init__(self, *, num_slots, num_channels, edge_dim, zero_init=False, **kwargs):
         super().__init__(hidden_dim=num_channels, **kwargs)
         if edge_dim != 5:
             raise ValueError("Patch geometry must have five edge columns")
         self.num_slots = num_slots
         self.readout = nn.Linear(self.in_channels_src, num_slots*self.out_channels_dst)
         nn.init.zeros_(self.readout.bias)
+        if zero_init:
+            nn.init.zeros_(self.readout.weight)
 
     def pre_process(self, x):
         return x
