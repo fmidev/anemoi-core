@@ -137,6 +137,12 @@ class EdgeAttributeSchema(BaseModel):
     "Normalisation method applied to the edge attribute."
 
 
+class PatchSlotEdgeSchema(BaseModel):
+    target_: Literal["anemoi.graphs.edges.builders.patch_slots.PatchSlotEdges"] = Field(..., alias="_target_")
+    token_resolution: Literal[6, 7]
+    reverse: bool = False
+
+
 EdgeBuilderSchemas = Annotated[
     KNNEdgeSchema
     | MutualKNNEdgeSchema
@@ -144,6 +150,7 @@ EdgeBuilderSchemas = Annotated[
     | MultiScaleEdgeSchema
     | HEALPixMultiScaleEdgesSchema
     | ICONTopologicalEdgeSchema
-    | DelaunayEdgeSchema,
+    | DelaunayEdgeSchema
+    | PatchSlotEdgeSchema,
     Field(discriminator="target_"),
 ]

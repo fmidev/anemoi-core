@@ -140,3 +140,10 @@ class PointWiseBackwardMapperSchema(PointWiseMapperComponent):
     "Layer that maps hidden channels to output variables. Default to LinearDataExtractor."
     data_extractor_precision: ComputePrecision = Field(default="autocast")
     "Precision the data extractor runs in. 'autocast' follows the training precision; a dtype name runs it in that dtype with autocast switched off. Default to 'autocast'."
+
+
+class PatchScatterMapperSchema(PointWiseMapperComponent):
+    target_: Literal["anemoi.models.layers.patch_mapper.PatchScatterMapper"] = Field(..., alias="_target_")
+    num_channels: NonNegativeInt
+    num_slots: Literal[7, 19]
+    sub_graph_edge_attributes: list[str] = Field(default_factory=lambda: ["patch_geometry"])

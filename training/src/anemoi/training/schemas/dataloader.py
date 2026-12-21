@@ -86,6 +86,8 @@ class NativeDatasetSchema(BaseModel):
     "Starting datetime for sample of the dataset."
     end: str | int | None = Field(default=None)
     "Ending datetime [inclusive] for sample of the dataset."
+    excluded_target_hours: list[int] = Field(default_factory=list)
+    "UTC hours to exclude from forecast targets."
     tendency_statistics_file: str | None = Field(default=None)
     (
         "Path to an .npz file with the normalisation statistics (mean, minimum, maximum, stdev per variable) "

@@ -37,6 +37,7 @@ def create_reader(config: dict | DictConfig) -> DataReader:
     the entry has a ``trajectory`` block.
     """
     reader_config = _normalize_reader_config(config)
+    excluded_target_hours = reader_config.pop("excluded_target_hours", [])
     trajectory_config = _as_dict(reader_config.pop("trajectory", None))
 
     if trajectory_config is not None:
@@ -52,4 +53,6 @@ def create_reader(config: dict | DictConfig) -> DataReader:
         return TabularDataReader(**reader_config)
 
     LOGGER.info("Creating a GriddedDataReader...")
-    return GriddedDataReader(**reader_config)
+    reader = GriddedDataReader(**reader_config)
+    reader.excluded_target_hours = excluded_target_hours
+    return reader

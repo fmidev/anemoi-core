@@ -95,3 +95,10 @@ class PointWiseForwardMapperSchema(PointWiseMapperComponent):
     "Point-wise encoder object from anemoi.models.layers.mapper."
     num_channels: NonNegativeInt = Field(example=512)
     "Hidden dimension of the Point-wise encoder. Default to 512."
+
+
+class PatchGatherMapperSchema(PointWiseMapperComponent):
+    target_: Literal["anemoi.models.layers.patch_mapper.PatchGatherMapper"] = Field(..., alias="_target_")
+    num_channels: NonNegativeInt
+    num_slots: Literal[7, 19]
+    sub_graph_edge_attributes: list[str] = Field(default_factory=lambda: ["patch_geometry"])
