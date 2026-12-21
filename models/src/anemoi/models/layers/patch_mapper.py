@@ -35,12 +35,17 @@ def scatter_slots(patches, edge_index, slots, num_data):
 class PatchGatherMapper(BaseMapper):
     """Gather and project labelled fine-grid patches to token latents."""
 
-    def __init__(self, *, num_slots, num_channels, edge_dim, **kwargs):
+    def __init__(self, *, num_slots, num_channels, edge_dim, exclude_channels=None, **kwargs):
         super().__init__(hidden_dim=num_channels, **kwargs)
         if edge_dim != 5:
             raise ValueError("Patch geometry must have five edge columns")
         self.num_slots = num_slots
-        self.projection = nn.Linear(num_slots * (self.in_channels_src + 3) + 2, num_channels)
+        excluded = set(exclude_channels or [])
+        if not excluded <= set(range(self.in_channels_src)):
+            raise ValueError("Excluded channels must be valid source feature indices")
+        self.keep_channels = [i for i in range(self.in_channels_src) if i not in excluded] if excluded else None
+        num_inputs = self.in_channels_src - len(excluded)
+        self.projection = nn.Linear(num_slots * (num_inputs + 3) + 2, num_channels)
 
     def pre_process(self, x):
         return x
@@ -54,7 +59,9 @@ class PatchGatherMapper(BaseMapper):
         src, dst = x
         slots = edge_attr[:, 0].long()
         n = len(dst)
-        values = gather_slots(src, edge_index, slots, n, self.num_slots)
+        keep_channels = getattr(self, "keep_channels", None)
+        inputs = src if keep_channels is None else src[:, keep_channels]
+        values = gather_slots(inputs, edge_index, slots, n, self.num_slots)
         rows = edge_index[1].long() * self.num_slots + slots
         geometry = src.new_zeros(n*self.num_slots, 3)
         geometry[rows] = torch.cat((edge_attr[:, 1:3], torch.ones_like(edge_attr[:, :1])), dim=1)

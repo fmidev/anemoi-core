@@ -19,6 +19,7 @@ class PatchGatherMapperSchema(PointWiseMapperComponent):
     target_: Literal["anemoi.models.layers.patch_mapper.PatchGatherMapper"] = Field(..., alias="_target_")
     num_channels: NonNegativeInt
     num_slots: Literal[7, 19]
+    exclude_channels: list[NonNegativeInt] = Field(default_factory=list)
     sub_graph_edge_attributes: list[str] = Field(default_factory=lambda: ["patch_geometry"])
 
 

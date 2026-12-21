@@ -75,15 +75,37 @@ def patch_slots(resolution):
 class PatchSlotEdges(BaseEdgeConnectionBuilder):
     """Connect R8 data points and R6 or R7 tokens with labelled slots."""
 
-    def __init__(self, source_name, target_name, token_resolution, reverse=False):
+    def __init__(self, source_name, target_name, token_resolution, reverse=False, template_dataset=None):
         super().__init__(source_name, target_name)
         if token_resolution not in (6, 7):
             raise ValueError("Token resolution must be 6 or 7")
         self.token_resolution = token_resolution
         self.reverse = reverse
+        self.template_dataset = template_dataset
 
     def compute_edge_index_from_coords(self, source_coords, target_coords):
         data, hidden = (target_coords, source_coords) if self.reverse else (source_coords, target_coords)
+        if self.template_dataset is not None:
+            import zarr
+
+            if self.reverse or self.token_resolution != 6:
+                raise ValueError("Templates require forward R6 edges")
+            store = zarr.open_group(self.template_dataset, mode="r")
+            tokens = store["node_index"][:]
+            geometry = store["patch_geometry"][:]
+            coords = np.deg2rad(np.column_stack((store["latitudes"][:], store["longitudes"][:])))
+            xyz = latlon_rad_to_cartesian_np(coords)
+            data_xyz = latlon_rad_to_cartesian_np(data.cpu().numpy().astype(np.float64))
+            hidden_xyz = latlon_rad_to_cartesian_np(hidden.cpu().numpy().astype(np.float64))
+            centres = geometry[:, 0] == 0
+            if len(tokens) != len(data_xyz) or not np.allclose(xyz, data_xyz, atol=1e-6):
+                raise ValueError("Template data node ordering does not match metadata")
+            if not np.array_equal(tokens[centres], np.arange(len(hidden_xyz))) or not np.allclose(
+                xyz[centres], hidden_xyz, atol=1e-6
+            ):
+                raise ValueError("Template token ordering does not match metadata")
+            self.geometry = torch.as_tensor(geometry, dtype=torch.float32, device=self.device)
+            return torch.as_tensor(np.stack((np.arange(len(tokens)), tokens)))
         vertices, points, tokens, geometry = patch_slots(self.token_resolution)
         data_xyz = latlon_rad_to_cartesian_np(data.cpu().numpy().astype(np.float64))
         hidden_xyz = latlon_rad_to_cartesian_np(hidden.cpu().numpy().astype(np.float64))

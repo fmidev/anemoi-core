@@ -19,3 +19,4 @@ class PatchSlotEdgeSchema(BaseModel):
     target_: Literal["anemoi.graphs.edges.builders.patch_slots.PatchSlotEdges"] = Field(..., alias="_target_")
     token_resolution: Literal[6, 7]
     reverse: bool = False
+    template_dataset: str | None = None
