@@ -22,6 +22,7 @@ from anemoi.models.preprocessing.normalization import (
     check_normalization_method,
     missing_statistics,
     normalize_value,
+    normalization_coefficients,
     remapped_statistics,
 )
 
@@ -157,7 +158,7 @@ class BaseNormalizedBounding(BaseBounding):
     #: The model interface sets ``statistics_remap`` to the dataset's normaliser remap.
     uses_statistics_remap = True
 
-    def __init__(self, *, variables: list[str], min_val: list[float], normalizer: list[str], **kwargs) -> None:
+    def __init__(self, *, variables: list[str], min_val: list[float], normalizer: list[str], match_normalizer: bool = False, **kwargs) -> None:
         """Initializes the normalized bounding.
 
         Parameters
@@ -174,6 +175,7 @@ class BaseNormalizedBounding(BaseBounding):
         super().__init__(variables=variables)
         self.min_val = min_val
         self.normalizer = normalizer
+        self.match_normalizer = match_normalizer
         for method in self.normalizer:
             check_normalization_method(method, self.__class__.__name__)
         self._check_aligned("normalizer", normalizer)
@@ -207,7 +209,11 @@ class BaseNormalizedBounding(BaseBounding):
         """Normalise physical ``values`` with ``statistics`` already prepared for the thresholds."""
         normalized = torch.zeros(len(self.variables))
         for index, (variable, method) in enumerate(zip(self.variables, self.normalizer)):
-            normalized[index] = normalize_value(method, values[index], statistics, name_to_index[variable])
+            if getattr(self, "match_normalizer", False):
+                mul, add = normalization_coefficients(method, statistics, name_to_index[variable], variable)
+                normalized[index] = torch.tensor(values[index], dtype=torch.float32) * torch.tensor(mul, dtype=torch.float32) + torch.tensor(add, dtype=torch.float32)
+            else:
+                normalized[index] = normalize_value(method, values[index], statistics, name_to_index[variable])
         return normalized
 
     def _normalized_thresholds(
@@ -225,7 +231,11 @@ class NormalizedReluBounding(BaseNormalizedBounding):
     """Bounding with a ReLU activation and customizable normalized thresholds."""
 
     def bound(self, data: torch.Tensor, indices: torch.Tensor, norm_min_val: torch.Tensor, **_kwargs) -> torch.Tensor:
-        data[..., indices] = torch.nn.functional.relu(data[..., indices] - norm_min_val) + norm_min_val
+        if getattr(self, "match_normalizer", False):
+            values = data[..., indices]
+            data[..., indices] = torch.where(values > norm_min_val, values, norm_min_val)
+        else:
+            data[..., indices] = torch.nn.functional.relu(data[..., indices] - norm_min_val) + norm_min_val
         return data
 
     def forward(self, x: "Source") -> "Source":
@@ -347,7 +357,7 @@ class NormalizedHardtanhBounding(BaseNormalizedBounding):
             :class:`~anemoi.models.preprocessing.normalizer.InputNormalizer` (see
             :data:`~anemoi.models.preprocessing.normalization.NORMALIZATION_STATISTICS`).
         """
-        super().__init__(variables=variables, min_val=min_val, normalizer=normalizer)
+        super().__init__(variables=variables, min_val=min_val, normalizer=normalizer, **kwargs)
         self._check_aligned("max_val", max_val)
         if any(lower > upper for lower, upper in zip(min_val, max_val)):
             raise ValueError(
