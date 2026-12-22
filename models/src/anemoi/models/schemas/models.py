@@ -233,6 +233,8 @@ class PatchForcingConditioningSchema(PydanticBaseModel):
     dataset: str
     variables: list[str]
     width: PositiveInt = 64
+    invariant_variables: list[str] | None = None
+    "If set, concatenate input-time forcings with target-time non-invariant forcings."
 
 
 class BaseModelSchema(PydanticBaseModel):

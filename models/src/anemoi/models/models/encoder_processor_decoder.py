@@ -515,7 +515,7 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         self._build_decoding_networks(model_config.decoders)
 
     def _build_patch_forcing_conditioning(self, config: DotDict, graph: HeteroData) -> None:
-        """Build one shared projection of target-time forcing slots onto the processor mesh."""
+        """Build one shared projection of forcing slots onto the processor mesh."""
         dataset = config.dataset
         hidden = self.dataset2hidden[dataset]
         mapper = self.encoder[self.dataset2encoder[dataset]]
@@ -537,18 +537,36 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         self.forcing_patch_dataset = dataset
         self.forcing_patch_variables = list(config.variables)
         self.forcing_patch_num_slots = mapper.num_slots
-        self.forcing_patch_projection = torch.nn.Linear(mapper.num_slots * len(config.variables), config.width)
+        invariants = config.get("invariant_variables")
+        self.forcing_patch_input_time = invariants is not None
+        if invariants is not None and not set(invariants) <= set(config.variables):
+            raise ValueError("Invariant conditioning variables must be configured forcing variables")
+        self.forcing_patch_target_variables = [
+            name for name in config.variables if invariants is None or name not in invariants
+        ]
+        num_features = len(self.forcing_patch_target_variables)
+        if self.forcing_patch_input_time:
+            num_features += len(config.variables)
+        self.forcing_patch_projection = torch.nn.Linear(mapper.num_slots * num_features, config.width)
 
-    def _patch_forcing_condition(self, target_forcings: Batch, num_tokens: int, batch_size: int,
+    def _patch_forcing_condition(self, batch: Batch, target_forcings: Batch, num_tokens: int, batch_size: int,
                                  model_comm_group: ProcessGroup | None) -> Tensor:
-        """Gather target-time forcing values into the labelled R8 patch slots."""
+        """Gather input- and target-time forcing values into the labelled R8 patch slots."""
         if batch_size != 1 or model_comm_group is not None:
             raise ValueError("Patch forcing conditioning requires one unsharded sample")
         source = target_forcings[self.forcing_patch_dataset]
         if source.values.shape[1] != 1:
             raise ValueError("Patch forcing conditioning requires a single target time")
-        positions = [source.name_to_index[name] for name in self.forcing_patch_variables]
-        values = source.values[..., positions].reshape(-1, len(positions))
+        target_names = getattr(self, "forcing_patch_target_variables", self.forcing_patch_variables)
+        positions = [source.name_to_index[name] for name in target_names]
+        values = source.values[..., positions]
+        if getattr(self, "forcing_patch_input_time", False):
+            inputs = batch[self.forcing_patch_dataset]
+            if inputs.values.shape[1] != 1:
+                raise ValueError("Patch forcing conditioning requires a single input time")
+            positions = [inputs.name_to_index[name] for name in self.forcing_patch_variables]
+            values = torch.cat((inputs.values[..., positions], values), dim=-1)
+        values = values.reshape(-1, values.shape[-1])
         patches = gather_slots(values, self.forcing_patch_edges, self.forcing_patch_slots,
                                num_tokens, self.forcing_patch_num_slots)
         return self.forcing_patch_projection(patches.flatten(1))
@@ -1273,7 +1291,7 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         processor_kwargs = {}
         if hasattr(self, "forcing_patch_projection"):
             processor_kwargs["cond"] = self._patch_forcing_condition(
-                target_forcings, len(x_latent), batch_size, model_comm_group
+                batch, target_forcings, len(x_latent), batch_size, model_comm_group
             )
         x_latent_proc = self._process(
             x_latent,
