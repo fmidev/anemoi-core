@@ -74,7 +74,7 @@ class PatchGatherMapper(BaseMapper):
 class PatchScatterMapper(BaseMapper):
     """Project token latents to their slots and average on the data grid."""
 
-    def __init__(self, *, num_slots, num_channels, edge_dim, zero_init=False, **kwargs):
+    def __init__(self, *, num_slots, num_channels, edge_dim, zero_init=False, readout_scale=None, **kwargs):
         super().__init__(hidden_dim=num_channels, **kwargs)
         if edge_dim != 5:
             raise ValueError("Patch geometry must have five edge columns")
@@ -83,6 +83,13 @@ class PatchScatterMapper(BaseMapper):
         nn.init.zeros_(self.readout.bias)
         if zero_init:
             nn.init.zeros_(self.readout.weight)
+        if readout_scale is not None:
+            scale = torch.as_tensor(readout_scale, dtype=torch.float32)
+            if scale.shape != (self.out_channels_dst,) or not torch.all(torch.isfinite(scale) & (scale > 0)):
+                raise ValueError("Readout scales must be finite positive values for each output channel")
+            self.register_buffer("readout_scale", scale)
+        else:
+            self.readout_scale = None
 
     def pre_process(self, x):
         return x
@@ -95,4 +102,8 @@ class PatchScatterMapper(BaseMapper):
             raise ValueError("PatchScatterMapper requires an unsharded grid")
         src, dst = x
         patches = self.readout(src).reshape(len(src), self.num_slots, self.out_channels_dst)
-        return scatter_slots(patches, edge_index, edge_attr[:, 0].long(), len(dst))
+        result = scatter_slots(patches, edge_index, edge_attr[:, 0].long(), len(dst))
+        scale = getattr(self, "readout_scale", None)
+        if scale is not None:
+            result = result.float() * scale.float()
+        return result

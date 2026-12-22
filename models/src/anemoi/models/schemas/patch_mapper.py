@@ -10,7 +10,7 @@
 
 from typing import Literal
 
-from pydantic import Field, NonNegativeInt
+from pydantic import Field, NonNegativeInt, PositiveFloat
 
 from .common_components import PointWiseMapperComponent
 
@@ -29,3 +29,4 @@ class PatchScatterMapperSchema(PointWiseMapperComponent):
     num_slots: Literal[7, 19]
     sub_graph_edge_attributes: list[str] = Field(default_factory=lambda: ["patch_geometry"])
     zero_init: bool = False
+    readout_scale: list[PositiveFloat] | None = Field(default=None, description="Multipliers for decoder output channels before the residual")
