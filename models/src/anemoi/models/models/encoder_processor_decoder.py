@@ -552,8 +552,8 @@ class AnemoiModelEncProcDec(BaseGraphModel):
     def _patch_forcing_condition(self, batch: Batch, target_forcings: Batch, num_tokens: int, batch_size: int,
                                  model_comm_group: ProcessGroup | None) -> Tensor:
         """Gather input- and target-time forcing values into the labelled R8 patch slots."""
-        if batch_size != 1 or model_comm_group is not None:
-            raise ValueError("Patch forcing conditioning requires one unsharded sample")
+        if model_comm_group is not None:
+            raise ValueError("Patch forcing conditioning requires an unsharded grid")
         source = target_forcings[self.forcing_patch_dataset]
         if source.values.shape[1] != 1:
             raise ValueError("Patch forcing conditioning requires a single target time")
@@ -567,8 +567,16 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             positions = [inputs.name_to_index[name] for name in self.forcing_patch_variables]
             values = torch.cat((inputs.values[..., positions], values), dim=-1)
         values = values.reshape(-1, values.shape[-1])
-        patches = gather_slots(values, self.forcing_patch_edges, self.forcing_patch_slots,
-                               num_tokens, self.forcing_patch_num_slots)
+        edge_index = self.forcing_patch_edges
+        slots = self.forcing_patch_slots
+        if batch_size > 1:
+            if values.shape[0] % batch_size or num_tokens % batch_size:
+                raise ValueError("Patch forcing conditioning requires equal grid sizes per sample")
+            offsets = torch.arange(batch_size, device=values.device)
+            strides = edge_index.new_tensor([values.shape[0] // batch_size, num_tokens // batch_size])
+            edge_index = (edge_index[:, None, :] + strides[:, None, None] * offsets[None, :, None]).reshape(2, -1)
+            slots = slots.repeat(batch_size)
+        patches = gather_slots(values, edge_index, slots, num_tokens, self.forcing_patch_num_slots)
         return self.forcing_patch_projection(patches.flatten(1))
 
     def _mapper_node_coords(
