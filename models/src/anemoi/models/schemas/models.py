@@ -229,6 +229,12 @@ class DecodersSchema(BaseModel):
     )
 
 
+class PatchForcingConditioningSchema(PydanticBaseModel):
+    dataset: str
+    variables: list[str]
+    width: PositiveInt = 64
+
+
 class BaseModelSchema(PydanticBaseModel):
     keep_batch_sharded: bool = Field(default=True)
     "Keep the input batch and the output of the model sharded"
@@ -257,6 +263,8 @@ class BaseModelSchema(PydanticBaseModel):
         discriminator="target_",
     )
     "Model processor schema."
+    patch_forcing_conditioning: PatchForcingConditioningSchema | None = None
+    "Optional target-time forcing projection on the patch-token mesh."
     encoders: dict[str, EncodersSchema]
     "Model encoders schemas."
     decoders: dict[str, DecodersSchema]
