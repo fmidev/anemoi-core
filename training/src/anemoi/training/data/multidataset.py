@@ -11,13 +11,14 @@ import datetime
 import logging
 from functools import cached_property
 
+import numpy as np
 from rich.console import Console
 from rich.tree import Tree
 from torch.utils.data import Dataset
 
 from anemoi.models.data import BaseSample
-from anemoi.training.data.readers import DataReader
-from anemoi.training.data.usable_indices import compute_valid_anchors
+from anemoi.training.data.readers import DataReader, GriddedDataReader
+from anemoi.training.data.usable_indices import Anchors, compute_valid_anchors
 from anemoi.training.utils.time_indices import TimeIndices, normalize_time_indices, offset_time_indices
 
 LOGGER = logging.getLogger(__name__)
@@ -79,6 +80,19 @@ class MultiDataset(Dataset):
         # Each reader gets its own (sequence, position) per anchor, so readers need not share
         # a frequency or date range. Each dataset index refers to one anchor.
         self.anchors = compute_valid_anchors(self.data_readers, relative_date_indices, stride=self.stride)
+
+        for name, reader in self.data_readers.items():
+            excluded = getattr(reader, "excluded_target_hours", [])
+            if isinstance(reader, GriddedDataReader) and excluded:
+                offsets = np.asarray(relative_date_indices[name])
+                targets = self.anchors.times[:, None] + offsets[offsets > 0] * np.timedelta64(reader.frequency)
+                hours = targets.astype("datetime64[h]").astype(np.int64) % 24
+                keep = ~np.isin(hours, excluded).any(axis=1)
+                self.anchors = Anchors(
+                    times=self.anchors.times[keep],
+                    base_dates=None if self.anchors.base_dates is None else self.anchors.base_dates[keep],
+                    rows={key: rows[keep] for key, rows in self.anchors.rows.items()},
+                )
 
         # Normalize the date indices to use slices where possible, which can improve downstream indexing performance.
         self.relative_date_indices = {
