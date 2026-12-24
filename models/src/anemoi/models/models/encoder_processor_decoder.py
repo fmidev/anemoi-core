@@ -30,9 +30,12 @@ from anemoi.models.distributed.shapes import (
     get_shard_sizes,
 )
 from anemoi.models.distributed.utils import model_is_distributed
+from anemoi.models.layers.block import GraphTransformerProcessorBlock
 from anemoi.models.layers.bounding import apply_boundings
 from anemoi.models.layers.graph_provider import BaseGraphProvider, create_graph_provider
+from anemoi.models.layers.mapper import PatchGatherMapper, gather_slots, shard_patch_graph
 from anemoi.models.layers.node_embedder import NOOP_NODE_EMBEDDER_TARGET, NoOpNodeEmbedder, is_noop_node_embedder_config
+from anemoi.models.layers.normalization import ConditionalLayerNorm
 from anemoi.models.layers.processor import NoOpProcessor
 from anemoi.models.models import BaseGraphModel
 from anemoi.models.models.base import DatasetFusingStrategy
@@ -504,9 +507,81 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         self._build_latent_aggregator(model_config.latent_aggregator)
         self._build_processing_graphproviders(model_config.processor, static_graph, dynamic_graph_config)
         self._build_processing_networks(model_config.processor)
+        conditioning = model_config.get("patch_forcing_conditioning")
+        if conditioning is not None:
+            self._build_patch_forcing_conditioning(conditioning)
 
         self._build_decoding_graphproviders(model_config.decoders, static_graph, dynamic_graph_config)
         self._build_decoding_networks(model_config.decoders)
+
+    def _build_patch_forcing_conditioning(self, config: DotDict) -> None:
+        """Build the projection of the forcing variables of each token's patch that conditions the processor."""
+        dataset, variables = config.dataset, list(config.variables)
+        mapper = self.encoder[self.dataset2encoder[dataset]]
+        if not isinstance(mapper, PatchGatherMapper):
+            raise ValueError("Patch forcing conditioning requires a patch gather encoder")
+        if not variables or not set(variables) <= set(self.data_indices[dataset].forcing):
+            raise ValueError("Patch conditioning variables must be forcing variables")
+        if len(set(variables)) != len(variables):
+            raise ValueError("Patch conditioning requires distinct forcing variables")
+        blocks = [block for block in self.processor.modules() if isinstance(block, GraphTransformerProcessorBlock)]
+        if not blocks or any(
+            not isinstance(norm, ConditionalLayerNorm) or norm.scale.in_features != config.width
+            for block in blocks
+            for norm in (block.layer_norm_attention, block.layer_norm_mlp_dst)
+        ):
+            raise ValueError(
+                "Patch forcing conditioning requires conditional processor layer norms of the configured width"
+            )
+        invariants = config.get("invariant_variables")
+        if not set(invariants or []) <= set(variables):
+            raise ValueError("Invariant conditioning variables must be configured forcing variables")
+
+        self.forcing_patch_dataset = dataset
+        # With invariant variables, all variables are also read at the input time.
+        self.forcing_patch_input_variables = [] if invariants is None else variables
+        self.forcing_patch_target_variables = [name for name in variables if name not in (invariants or [])]
+        num_features = len(self.forcing_patch_input_variables) + len(self.forcing_patch_target_variables)
+        self.forcing_patch_projection = torch.nn.Linear(mapper.num_slots * num_features, config.width)
+
+    def _patch_forcing_condition(
+        self,
+        batch: Batch,
+        target_forcings: Batch,
+        x_latent: Tensor,
+        *,
+        batch_size: int,
+        shard_sizes_hidden: ShardSizes,
+        model_comm_group: ProcessGroup | None = None,
+    ) -> Tensor:
+        """Project the forcings of each token's patch at the input and target times to the processor condition."""
+        dataset = self.forcing_patch_dataset
+        values = []
+        for source, variables in (
+            (batch[dataset], self.forcing_patch_input_variables),
+            (target_forcings[dataset], self.forcing_patch_target_variables),
+        ):
+            if variables and source.values.shape[1] != 1:
+                raise ValueError("Patch forcing conditioning requires a single input time and a single target time")
+            values.append(source.values[..., [source.name_to_index[name] for name in variables]].flatten(0, -2))
+
+        encoder_name = self.dataset2encoder[dataset]
+        if self._concat_channels_follower(dataset):
+            dataset = self.encoder2datasets[encoder_name][0]  # its edges are those of all source datasets
+        edge_attr, edge_index, edge_shard_sizes = self.encoder_graph_provider[dataset].get_edges(
+            batch_size=batch_size, model_comm_group=model_comm_group
+        )
+        shard_info = BipartiteGraphShardInfo(
+            src_nodes=source.shard_sizes, dst_nodes=shard_sizes_hidden, edges=edge_shard_sizes
+        )
+        (values, x_latent), edge_attr, edge_index, _ = shard_patch_graph(
+            (torch.cat(values, dim=-1), x_latent), edge_attr, edge_index, shard_info, model_comm_group
+        )
+        num_slots = self.encoder[encoder_name].num_slots
+        patches = gather_slots(
+            values[edge_index[0]], edge_index[1], edge_attr[:, 0].long(), x_latent.shape[0], num_slots
+        )
+        return self.forcing_patch_projection(patches)
 
     def _mapper_node_coords(
         self, component: str, mapper_config: DotDict, src_nodes: list[str], dst_nodes: list[str]
@@ -993,6 +1068,7 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         shard_sizes_hidden: ShardSizes,
         batch_size: int,
         model_comm_group: ProcessGroup | None = None,
+        **processor_kwargs,
     ) -> Tensor:
         """Turn the aggregated latent on ``hidden_name`` into the latent the decoders read.
 
@@ -1006,6 +1082,7 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             shard_sizes_hidden=shard_sizes_hidden,
             batch_size=batch_size,
             model_comm_group=model_comm_group,
+            **processor_kwargs,
         )
 
         if self.latent_skip:
@@ -1222,6 +1299,16 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         x_latent = self.latent_aggregator(x_hidden_latent, dataset_latents)
 
         # Processor
+        processor_kwargs = {}
+        if hasattr(self, "forcing_patch_projection"):
+            processor_kwargs["cond"] = self._patch_forcing_condition(
+                batch,
+                target_forcings,
+                x_latent,
+                batch_size=batch_size,
+                shard_sizes_hidden=shard_sizes_hidden,
+                model_comm_group=model_comm_group,
+            )
         x_latent_proc = self._process(
             x_latent,
             hidden_name=hidden_name,
@@ -1229,6 +1316,7 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             shard_sizes_hidden=shard_sizes_hidden,
             batch_size=batch_size,
             model_comm_group=model_comm_group,
+            **processor_kwargs,
         )
 
         # Decoder
