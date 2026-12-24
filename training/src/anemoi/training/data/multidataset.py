@@ -17,7 +17,7 @@ from rich.tree import Tree
 from torch.utils.data import Dataset
 
 from anemoi.models.data import BaseSample
-from anemoi.training.data.readers import DataReader
+from anemoi.training.data.readers import DataReader, GriddedDataReader
 from anemoi.training.data.usable_indices import Anchors, compute_valid_anchors
 from anemoi.training.utils.time_indices import TimeIndices, normalize_time_indices, offset_time_indices
 
@@ -83,7 +83,7 @@ class MultiDataset(Dataset):
 
         for name, reader in self.data_readers.items():
             excluded = getattr(reader, "excluded_target_hours", [])
-            if excluded:
+            if isinstance(reader, GriddedDataReader) and excluded:
                 offsets = np.asarray(relative_date_indices[name])
                 targets = self.anchors.times[:, None] + offsets[offsets > 0] * np.timedelta64(reader.frequency)
                 hours = targets.astype("datetime64[h]").astype(np.int64) % 24
