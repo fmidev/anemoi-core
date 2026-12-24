@@ -14,6 +14,7 @@ from typing import Optional
 
 import torch
 from torch import Tensor, nn
+from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import offload_wrapper
 from torch.distributed.distributed_c10d import ProcessGroup
 from torch_geometric.typing import Adj, PairTensor
 from torch_geometric.utils import scatter
@@ -119,6 +120,7 @@ class PatchBaseMapper(BaseMapper, ABC):
         num_slots: int,
         edge_dim: int,
         num_chunks: int = 1,
+        cpu_offload: bool = False,
         **kwargs,
     ) -> None:
         """Initialize PatchBaseMapper.
@@ -133,14 +135,17 @@ class PatchBaseMapper(BaseMapper, ABC):
             Edge feature dimension, five for the patch geometry
         num_chunks : int, optional
             Number of chunks to split the destination nodes into, by default 1
+        cpu_offload : bool, optional
+            Whether to offload the tensors saved by the linear layer to CPU, by default False
         **kwargs : dict
             Arguments of :class:`~anemoi.models.layers.mapper.BaseMapper`
         """
-        super().__init__(hidden_dim=num_channels, **kwargs)
+        super().__init__(hidden_dim=num_channels, cpu_offload=cpu_offload, **kwargs)
         if edge_dim != 5:
             raise ValueError(f"{self.__class__.__name__} needs the five columns of patch_geometry, got {edge_dim}.")
         self.num_slots = num_slots
         self.num_chunks = num_chunks
+        self.cpu_offload = cpu_offload
 
     def pre_process(self, x: PairTensor) -> PairTensor:
         return x
@@ -221,7 +226,9 @@ class PatchGatherMapper(PatchBaseMapper):
         self.keep_channels = [i for i in range(self.in_channels_src) if i not in excluded] if excluded else None
 
         num_inputs = self.num_slots * (self.in_channels_src - len(excluded) + 3) + 2
-        self.projection = nn.Linear(num_inputs, self.hidden_dim)
+        self.projection = self.layer_factory.Linear(num_inputs, self.hidden_dim)
+        if self.cpu_offload:
+            self.projection = offload_wrapper(self.projection)
 
     def pre_process(self, x: PairTensor) -> PairTensor:
         x_src, x_dst = x
@@ -260,10 +267,12 @@ class PatchScatterMapper(PatchBaseMapper):
             Arguments of :class:`PatchBaseMapper`
         """
         super().__init__(**kwargs)
-        self.readout = nn.Linear(self.in_channels_src, self.num_slots * self.out_channels_dst)
+        self.readout = self.layer_factory.Linear(self.in_channels_src, self.num_slots * self.out_channels_dst)
         nn.init.zeros_(self.readout.bias)
         if zero_init:
             nn.init.zeros_(self.readout.weight)
+        if self.cpu_offload:
+            self.readout = offload_wrapper(self.readout)
 
         if readout_scale is not None:
             readout_scale = torch.as_tensor(readout_scale, dtype=torch.float32)
