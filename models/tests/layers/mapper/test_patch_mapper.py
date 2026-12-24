@@ -83,7 +83,7 @@ def _count_chunks(mapper: nn.Module, monkeypatch) -> list[int]:
     return sizes
 
 
-@pytest.mark.parametrize("num_chunks", [1, 5])
+@pytest.mark.parametrize("num_chunks", [1, 5, 800])  # 800 is more than there are nodes
 @pytest.mark.parametrize("gradient_checkpointing", [False, True])
 def test_chunks_and_checkpointing(mapper_cls, graph, monkeypatch, num_chunks, gradient_checkpointing):
     """The mapper computes the requested chunks, again in the backward pass with checkpointing, to the same result."""
@@ -121,6 +121,14 @@ def test_cpu_offload(mapper_cls):
     assert mapper.state_dict().keys() == _build(mapper_cls).state_dict().keys()
 
 
+@pytest.mark.skipif(not torch.accelerator.is_available(), reason="The wrapper needs pinned memory.")
+def test_cpu_offload_does_not_change_the_result(mapper_cls, graph):
+    expected, expected_gradients = _run(_build(mapper_cls), graph)
+    out, gradients = _run(_build(mapper_cls, cpu_offload=True), graph)
+    assert torch.equal(out, expected)
+    assert all(torch.equal(*pair) for pair in zip(gradients, expected_gradients, strict=True))
+
+
 @pytest.mark.parametrize("schema", [PatchGatherMapperSchema, PatchScatterMapperSchema])
 def test_schema_takes_the_settings(schema):
     target = f"anemoi.models.layers.patch_mapper.{schema.__name__.removesuffix('Schema')}"
@@ -151,6 +159,19 @@ def test_forcing_conditioning_is_refused(monkeypatch, model_cls, name):
 
     monkeypatch.setattr(patch_model, "_model_config", ensemble_config)
     with pytest.raises(ValueError, match=f"conditioning is not supported for {name} models"):
+        patch_model.build_patch_model(NUM_SLOTS, 1, options=True)
+
+
+def test_forcing_conditioning_refuses_repeated_variables(monkeypatch):
+    model_config = patch_model._model_config
+
+    def repeated(*args):
+        config = model_config(*args)
+        config.patch_forcing_conditioning.variables = ["f", "f", "s"]
+        return config
+
+    monkeypatch.setattr(patch_model, "_model_config", repeated)
+    with pytest.raises(ValueError, match="distinct"):
         patch_model.build_patch_model(NUM_SLOTS, 1, options=True)
 
 

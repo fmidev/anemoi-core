@@ -57,7 +57,7 @@ def gather_slots(values: Tensor, tokens: Tensor, slots: Tensor, num_tokens: int,
     """
     patches = values.new_zeros(num_tokens * num_slots, values.shape[-1])
     patches[tokens.long() * num_slots + slots] = values
-    return patches.reshape(num_tokens, -1)
+    return patches.reshape(num_tokens, num_slots * values.shape[-1])
 
 
 def shard_patch_graph(

@@ -378,7 +378,15 @@ def _check_settings(*, rank, world_size, device, group, case):
     results = []
     for settings in (None, *SETTINGS.values()):
         model = build_patch_model(**CASES[case], dtype=dtype, mapper_settings=settings)
+        mappers = [*model.encoder.values(), *model.decoder.values()]
+        counters = [mock.Mock(side_effect=mapper.map_patches) for mapper in mappers]
+        for mapper, counter in zip(mappers, counters):
+            mapper.map_patches = counter
         results.append(_train(model, synthetic_batch(model, 1, dtype), group))
+        settings = settings or {}
+        passes = 2 if settings.get("gradient_checkpointing", True) else 1  # the backward pass computes them again
+        expected_calls = NUM_STEPS * settings.get("num_chunks", 1) * passes
+        assert [counter.call_count for counter in counters] == [expected_calls] * len(mappers)
     output_ref, losses_ref, gradients_ref = results[0]
     for name, (output, losses, gradients) in zip(SETTINGS, results[1:], strict=True):
         _assert_close(output, output_ref, dtype, f"output with {name}")

@@ -522,6 +522,8 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             raise ValueError("Patch forcing conditioning requires a patch gather encoder")
         if not variables or not set(variables) <= set(self.data_indices[dataset].forcing):
             raise ValueError("Patch conditioning variables must be forcing variables")
+        if len(set(variables)) != len(variables):
+            raise ValueError("Patch conditioning requires distinct forcing variables")
         blocks = [block for block in self.processor.modules() if isinstance(block, GraphTransformerProcessorBlock)]
         if not blocks or any(
             not isinstance(norm, ConditionalLayerNorm) or norm.scale.in_features != config.width
