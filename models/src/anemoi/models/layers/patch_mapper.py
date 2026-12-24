@@ -8,42 +8,53 @@
 # nor does it submit to any jurisdiction.
 
 
+from abc import ABC, abstractmethod
+from dataclasses import replace
 from typing import Optional
 
 import torch
 from torch import Tensor, nn
 from torch.distributed.distributed_c10d import ProcessGroup
 from torch_geometric.typing import Adj, PairTensor
+from torch_geometric.utils import scatter
 
-from anemoi.models.distributed.graph import ensure_sharded, gather_tensor, halo_exchange
+from anemoi.models.distributed.graph import ensure_sharded, gather_tensor, halo_exchange, shard_tensor
 from anemoi.models.distributed.halo import build_halo_info
 from anemoi.models.distributed.khop_edges import (
     ANEMOI_DEBUG_SHARDING,
     build_graph_partition_from_shard_info,
-    shard_edges_1hop,
+    ensure_edges_are_dst_sorted,
 )
-from anemoi.models.distributed.shapes import BipartiteGraphShardInfo, get_shard_sizes
+from anemoi.models.distributed.shapes import BipartiteGraphShardInfo
 from anemoi.models.distributed.utils import model_is_distributed
 from anemoi.models.layers.mapper import BaseMapper
 from anemoi.models.layers.utils import refuse_dropout_when_sharded
 
 
-def gather_slots(x, edge_index, slots, num_tokens, num_slots):
-    """Gather fine-grid values into zero-padded token slots."""
-    src, dst = edge_index.long()
-    rows = dst * num_slots + slots
-    patches = x.new_zeros(num_tokens * num_slots, x.shape[-1])
-    patches[rows] = x[src]
-    return patches.reshape(num_tokens, num_slots, -1)
+def gather_slots(values: Tensor, tokens: Tensor, slots: Tensor, num_tokens: int, num_slots: int) -> Tensor:
+    """Arrange one row of values per edge in the slots of the tokens; absent slots are zero.
 
+    Parameters
+    ----------
+    values : Tensor
+        Values of shape (edges, channels).
+    tokens : Tensor
+        Token of each edge.
+    slots : Tensor
+        Slot of each edge.
+    num_tokens : int
+        Number of tokens.
+    num_slots : int
+        Number of slots per token.
 
-def scatter_slots(patches, edge_index, slots, num_data):
-    """Average all valid slot values contributing to each fine-grid point."""
-    src, dst = edge_index.long()
-    values = patches[src, slots]
-    result = values.new_zeros(num_data, values.shape[-1]).index_add(0, dst, values)
-    count = values.new_zeros(num_data, 1).index_add(0, dst, torch.ones_like(values[:, :1]))
-    return result / count
+    Returns
+    -------
+    Tensor
+        Values of shape (num_tokens, num_slots * channels).
+    """
+    patches = values.new_zeros(num_tokens * num_slots, values.shape[-1])
+    patches[tokens.long() * num_slots + slots] = values
+    return patches.reshape(num_tokens, -1)
 
 
 def shard_patch_graph(
@@ -52,141 +63,88 @@ def shard_patch_graph(
     edge_index: Adj,
     shard_info: BipartiteGraphShardInfo,
     model_comm_group: Optional[ProcessGroup] = None,
-    edges_are_dst_sorted: bool = True,
-) -> tuple[Tensor, int, Tensor, Adj, BipartiteGraphShardInfo]:
-    """Restrict a patch graph to the destination nodes of this rank and fetch the source nodes they need.
+) -> tuple[PairTensor, Tensor, Adj, BipartiteGraphShardInfo]:
+    """Shard a patch graph to the local rank, as ``shard_graph_to_local``, but with a halo exchange.
 
-    A patch cut by a partition boundary has source nodes on other ranks. These are fetched with a halo
-    exchange, so that every rank holds all slots of its tokens (gather) or all tokens that contribute
-    to its points (scatter).
+    A patch reads a few source nodes of other ranks. Fetching only these avoids holding the source
+    features of the whole data grid on every rank.
 
     Parameters
     ----------
     x : PairTensor
-        Node features (src, dst), each sharded or replicated as given by ``shard_info``.
+        Node features (src, dst).
     edge_attr : Tensor
         Edge attributes.
     edge_index : Adj
-        Edge index with global node IDs.
+        Edge indices with global node IDs (assumed dst-sorted).
     shard_info : BipartiteGraphShardInfo
-        Shard metadata of ``x`` and the edges.
+        Current shard metadata.
     model_comm_group : ProcessGroup, optional
         Model communication group.
-    edges_are_dst_sorted : bool, optional
-        Whether the edges are already ordered by destination node.
 
     Returns
     -------
-    tuple[Tensor, int, Tensor, Adj, BipartiteGraphShardInfo]
-        Source features (own rows, then halo rows), number of destination nodes on this rank, edge
-        attributes and relabelled edge index of these nodes, and the updated shard metadata.
+    tuple[PairTensor, Tensor, Adj, BipartiteGraphShardInfo]
+        Local (x_src with its halo, x_dst), edge_attr, relabelled edge_index, updated shard_info.
     """
-    x_src, x_dst = x
     if not model_is_distributed(model_comm_group):
-        return x_src, len(x_dst), edge_attr, edge_index, shard_info
+        return x, edge_attr, edge_index, shard_info
 
-    x_src, shard_sizes_src = ensure_sharded(x_src, 0, shard_info.src_nodes, model_comm_group)
-    shard_sizes_dst = shard_info.dst_nodes
-    if shard_sizes_dst is None:
-        shard_sizes_dst = get_shard_sizes(x_dst, 0, model_comm_group)
+    x_src, shard_sizes_src = ensure_sharded(x[0], 0, shard_info.src_nodes, model_comm_group)
+    x_dst, shard_sizes_dst = ensure_sharded(x[1], 0, shard_info.dst_nodes, model_comm_group)
+    shard_info = replace(shard_info, src_nodes=shard_sizes_src, dst_nodes=shard_sizes_dst)
+    partition = build_graph_partition_from_shard_info(edge_index, (x_src, x_dst), shard_info, model_comm_group)
+    halo_info = build_halo_info(partition, edge_index, model_comm_group, shard_info.edges, debug=ANEMOI_DEBUG_SHARDING)
+    if not shard_info.edges_are_sharded():
+        edge_attr = shard_tensor(edge_attr, 0, partition.edge_splits, model_comm_group)
+    shard_info = replace(shard_info, edges=partition.edge_splits)
 
-    shard_sizes_edges = shard_info.edges
-    if shard_sizes_edges is None:
-        edge_attr, edge_index, shard_sizes_edges = shard_edges_1hop(
-            edge_attr,
-            edge_index,
-            sum(shard_sizes_src),
-            sum(shard_sizes_dst),
-            model_comm_group,
-            edges_are_dst_sorted=edges_are_dst_sorted,
-        )
-
-    shard_info = BipartiteGraphShardInfo(src_nodes=shard_sizes_src, dst_nodes=shard_sizes_dst, edges=shard_sizes_edges)
-    partition = build_graph_partition_from_shard_info(edge_index, x, shard_info, model_comm_group)
-    halo_info = build_halo_info(partition, edge_index, model_comm_group, shard_sizes_edges, debug=ANEMOI_DEBUG_SHARDING)
     x_src = halo_exchange(x_src, halo_info, model_comm_group)
-    return x_src, halo_info.num_local_dst_nodes, edge_attr, halo_info.edge_index_local, shard_info
+    return (x_src, x_dst), edge_attr, halo_info.edge_index_local, shard_info
 
 
-class PatchGatherMapper(BaseMapper):
-    """Gather and project labelled fine-grid patches to token latents."""
+class PatchBaseMapper(BaseMapper, ABC):
+    """Mapper between fine-grid points and tokens that hold one slot per point of their patch.
 
-    def __init__(self, *, num_slots, num_channels, edge_dim, exclude_channels=None, **kwargs):
-        super().__init__(hidden_dim=num_channels, **kwargs)
-        if edge_dim != 5:
-            raise ValueError("Patch geometry must have five edge columns")
-        self.num_slots = num_slots
-        excluded = set(exclude_channels or [])
-        if not excluded <= set(range(self.in_channels_src)):
-            raise ValueError("Excluded channels must be valid source feature indices")
-        self.keep_channels = [i for i in range(self.in_channels_src) if i not in excluded] if excluded else None
-        num_inputs = self.in_channels_src - len(excluded)
-        self.projection = nn.Linear(num_slots * (num_inputs + 3) + 2, num_channels)
+    The edges carry the ``patch_geometry`` of :class:`~anemoi.graphs.edges.builders.patch_slots.PatchSlotEdges`.
+    As in the point-wise mappers, the destination node features and ``cond`` are not used.
+    """
 
-    def pre_process(self, x):
-        return x
-
-    def post_process(self, x_dst):
-        return x_dst
-
-    def forward(
+    def __init__(
         self,
-        x: PairTensor,
-        batch_size: int,
-        shard_info: BipartiteGraphShardInfo,
-        edge_attr: Optional[Tensor] = None,
-        edge_index: Optional[Adj] = None,
-        model_comm_group: Optional[ProcessGroup] = None,
-        keep_x_dst_sharded: bool = False,
-        edges_are_dst_sorted: bool = True,
+        *,
+        num_channels: int,
+        num_slots: int,
+        edge_dim: int,
         **kwargs,
-    ) -> PairTensor:
-        refuse_dropout_when_sharded(self, model_comm_group)
-        x_src, x_dst = x
-        keep_channels = getattr(self, "keep_channels", None)
-        inputs = x_src if keep_channels is None else x_src[:, keep_channels]
-        src, n, edge_attr, edge_index, shard_info = shard_patch_graph(
-            (inputs, x_dst), edge_attr, edge_index, shard_info, model_comm_group, edges_are_dst_sorted
-        )
-        slots = edge_attr[:, 0].long()
-        values = gather_slots(src, edge_index, slots, n, self.num_slots)
-        rows = edge_index[1].long() * self.num_slots + slots
-        geometry = src.new_zeros(n * self.num_slots, 3)
-        geometry[rows] = torch.cat((edge_attr[:, 1:3], torch.ones_like(edge_attr[:, :1])), dim=1)
-        beta = src.new_zeros(n, 2)
-        centre = slots == 0
-        beta[edge_index[1, centre].long()] = edge_attr[centre, 3:5]
-        x_dst = self.projection(torch.cat((values.flatten(1), geometry.reshape(n, -1), beta), dim=1))
-        if not keep_x_dst_sharded:
-            x_dst = gather_tensor(x_dst, 0, shard_info.dst_nodes, model_comm_group)
-        return x_src, x_dst
+    ) -> None:
+        """Initialize PatchBaseMapper.
 
-
-class PatchScatterMapper(BaseMapper):
-    """Project token latents to their slots and average on the data grid."""
-
-    def __init__(self, *, num_slots, num_channels, edge_dim, zero_init=False, readout_scale=None, **kwargs):
+        Parameters
+        ----------
+        num_channels : int
+            Width of the tokens
+        num_slots : int
+            Number of slots per token
+        edge_dim : int
+            Edge feature dimension, five for the patch geometry
+        **kwargs : dict
+            Arguments of :class:`~anemoi.models.layers.mapper.BaseMapper`
+        """
         super().__init__(hidden_dim=num_channels, **kwargs)
         if edge_dim != 5:
-            raise ValueError("Patch geometry must have five edge columns")
+            raise ValueError(f"{self.__class__.__name__} needs the five columns of patch_geometry, got {edge_dim}.")
         self.num_slots = num_slots
-        self.readout = nn.Linear(self.in_channels_src, num_slots * self.out_channels_dst)
-        nn.init.zeros_(self.readout.bias)
-        if zero_init:
-            nn.init.zeros_(self.readout.weight)
-        if readout_scale is not None:
-            scale = torch.as_tensor(readout_scale, dtype=torch.float32)
-            if scale.shape != (self.out_channels_dst,) or not torch.all(torch.isfinite(scale) & (scale > 0)):
-                raise ValueError("Readout scales must be finite positive values for each output channel")
-            self.register_buffer("readout_scale", scale)
-        else:
-            self.readout_scale = None
 
-    def pre_process(self, x):
+    def pre_process(self, x: PairTensor) -> PairTensor:
         return x
 
-    def post_process(self, x_dst):
+    def post_process(self, x_dst: Tensor) -> Tensor:
         return x_dst
+
+    @abstractmethod
+    def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
+        """Compute the output at ``num_dst`` destination nodes from all their edges."""
 
     def forward(
         self,
@@ -201,14 +159,102 @@ class PatchScatterMapper(BaseMapper):
         **kwargs,
     ) -> Tensor:
         refuse_dropout_when_sharded(self, model_comm_group)
-        src, num_dst, edge_attr, edge_index, shard_info = shard_patch_graph(
-            x, edge_attr, edge_index, shard_info, model_comm_group, edges_are_dst_sorted
+        edge_attr, edge_index = ensure_edges_are_dst_sorted(
+            edge_attr,
+            edge_index,
+            num_dst=sum(shard_info.dst_nodes) if shard_info.dst_is_sharded() else x[1].size(0),
+            edges_are_sharded=shard_info.edges_are_sharded(),
+            model_comm_group=model_comm_group,
+            edges_are_dst_sorted=edges_are_dst_sorted,
         )
-        patches = self.readout(src).reshape(len(src), self.num_slots, self.out_channels_dst)
-        result = scatter_slots(patches, edge_index, edge_attr[:, 0].long(), num_dst)
-        scale = getattr(self, "readout_scale", None)
-        if scale is not None:
-            result = result.float() * scale.float()
+        x, edge_attr, edge_index, shard_info = shard_patch_graph(
+            self.pre_process(x), edge_attr, edge_index, shard_info, model_comm_group
+        )
+
+        out_dst = self.post_process(self.map_patches(x[0], edge_attr, edge_index, x[1].shape[0]))
+
         if not keep_x_dst_sharded:
-            result = gather_tensor(result, 0, shard_info.dst_nodes, model_comm_group)
-        return result
+            out_dst = gather_tensor(out_dst, 0, shard_info.dst_nodes, model_comm_group)
+
+        return out_dst
+
+
+class PatchGatherMapper(PatchBaseMapper):
+    """Patch Mapper from data -> hidden: one linear projection of all the points of a token."""
+
+    def __init__(self, *, exclude_channels: Optional[list[int]] = None, **kwargs) -> None:
+        """Initialize PatchGatherMapper.
+
+        Parameters
+        ----------
+        exclude_channels : list[int], optional
+            Positions of the source channels that are not read, by default None
+        **kwargs : dict
+            Arguments of :class:`PatchBaseMapper`
+        """
+        super().__init__(**kwargs)
+        excluded = set(exclude_channels or [])
+        if not excluded <= set(range(self.in_channels_src)):
+            raise ValueError("Excluded channels must be valid source feature indices")
+        self.keep_channels = [i for i in range(self.in_channels_src) if i not in excluded] if excluded else None
+
+        num_inputs = self.num_slots * (self.in_channels_src - len(excluded) + 3) + 2
+        self.projection = nn.Linear(num_inputs, self.hidden_dim)
+
+    def pre_process(self, x: PairTensor) -> PairTensor:
+        x_src, x_dst = x
+        return x_src if self.keep_channels is None else x_src[:, self.keep_channels], x_dst
+
+    def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
+        src, dst = edge_index
+        slots = edge_attr[:, 0].long()
+        values = gather_slots(x_src[src], dst, slots, num_dst, self.num_slots)
+        # Angle and distance of every point, and whether the slot is present
+        geometry = torch.cat((edge_attr[:, 1:3], torch.ones_like(edge_attr[:, :1])), dim=1)
+        geometry = gather_slots(geometry, dst, slots, num_dst, self.num_slots)
+        # Orientation of the token, stored on the edge of its centre
+        orientation = edge_attr.new_zeros(num_dst, 2)
+        centre = slots == 0
+        orientation[dst[centre]] = edge_attr[centre, 3:5]
+        return self.projection(torch.cat((values, geometry, orientation), dim=1))
+
+    def forward(self, x: PairTensor, *args, **kwargs) -> PairTensor:
+        return x[0], super().forward(x, *args, **kwargs)
+
+
+class PatchScatterMapper(PatchBaseMapper):
+    """Patch Mapper from hidden -> data: a linear readout of every slot, averaged over the tokens of a point."""
+
+    def __init__(self, *, zero_init: bool = False, readout_scale: Optional[list[float]] = None, **kwargs) -> None:
+        """Initialize PatchScatterMapper.
+
+        Parameters
+        ----------
+        zero_init : bool, optional
+            Whether to initialise the weights of the readout to zero, by default False
+        readout_scale : list[float], optional
+            Multiplier of each output channel, applied in float32, by default None
+        **kwargs : dict
+            Arguments of :class:`PatchBaseMapper`
+        """
+        super().__init__(**kwargs)
+        self.readout = nn.Linear(self.in_channels_src, self.num_slots * self.out_channels_dst)
+        nn.init.zeros_(self.readout.bias)
+        if zero_init:
+            nn.init.zeros_(self.readout.weight)
+
+        if readout_scale is not None:
+            readout_scale = torch.as_tensor(readout_scale, dtype=torch.float32)
+            if readout_scale.shape != (self.out_channels_dst,) or not torch.all(
+                torch.isfinite(readout_scale) & (readout_scale > 0)
+            ):
+                raise ValueError("Readout scales must be finite positive values for each output channel")
+        self.register_buffer("readout_scale", readout_scale)
+
+    def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
+        src, dst = edge_index.long()
+        patches = self.readout(x_src).reshape(len(x_src), self.num_slots, self.out_channels_dst)
+        return scatter(patches[src, edge_attr[:, 0].long()], dst, dim=0, dim_size=num_dst, reduce="mean")
+
+    def post_process(self, x_dst: Tensor) -> Tensor:
+        return x_dst if self.readout_scale is None else x_dst.float() * self.readout_scale.float()

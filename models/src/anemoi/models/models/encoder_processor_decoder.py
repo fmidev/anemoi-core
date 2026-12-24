@@ -515,15 +515,13 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         self._build_decoding_networks(model_config.decoders)
 
     def _build_patch_forcing_conditioning(self, config: DotDict) -> None:
-        """Build one shared projection of forcing slots onto the processor mesh."""
-        dataset = config.dataset
+        """Build the projection of the forcing variables of each token's patch that conditions the processor."""
+        dataset, variables = config.dataset, list(config.variables)
         mapper = self.encoder[self.dataset2encoder[dataset]]
         if not isinstance(mapper, PatchGatherMapper):
             raise ValueError("Patch forcing conditioning requires a patch gather encoder")
-        if not set(config.variables) <= set(self.data_indices[dataset].forcing):
+        if not variables or not set(variables) <= set(self.data_indices[dataset].forcing):
             raise ValueError("Patch conditioning variables must be forcing variables")
-        if not config.variables or len(set(config.variables)) != len(config.variables):
-            raise ValueError("Patch conditioning requires distinct forcing variables")
         blocks = [block for block in self.processor.modules() if isinstance(block, GraphTransformerProcessorBlock)]
         if not blocks or any(
             not isinstance(norm, ConditionalLayerNorm) or norm.scale.in_features != config.width
@@ -533,19 +531,15 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             raise ValueError(
                 "Patch forcing conditioning requires conditional processor layer norms of the configured width"
             )
-        self.forcing_patch_dataset = dataset
-        self.forcing_patch_variables = list(config.variables)
-        self.forcing_patch_num_slots = mapper.num_slots
         invariants = config.get("invariant_variables")
-        self.forcing_patch_input_time = invariants is not None
-        if invariants is not None and not set(invariants) <= set(config.variables):
+        if not set(invariants or []) <= set(variables):
             raise ValueError("Invariant conditioning variables must be configured forcing variables")
-        self.forcing_patch_target_variables = [
-            name for name in config.variables if invariants is None or name not in invariants
-        ]
-        num_features = len(self.forcing_patch_target_variables)
-        if self.forcing_patch_input_time:
-            num_features += len(config.variables)
+
+        self.forcing_patch_dataset = dataset
+        # With invariant variables, all variables are also read at the input time.
+        self.forcing_patch_input_variables = [] if invariants is None else variables
+        self.forcing_patch_target_variables = [name for name in variables if name not in (invariants or [])]
+        num_features = len(self.forcing_patch_input_variables) + len(self.forcing_patch_target_variables)
         self.forcing_patch_projection = torch.nn.Linear(mapper.num_slots * num_features, config.width)
 
     def _patch_forcing_condition(
@@ -558,35 +552,34 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         shard_sizes_hidden: ShardSizes,
         model_comm_group: ProcessGroup | None = None,
     ) -> Tensor:
-        """Gather input- and target-time forcing values into the labelled R8 patch slots."""
-        source = target_forcings[self.forcing_patch_dataset]
-        if source.values.shape[1] != 1:
-            raise ValueError("Patch forcing conditioning requires a single target time")
-        target_names = getattr(self, "forcing_patch_target_variables", self.forcing_patch_variables)
-        positions = [source.name_to_index[name] for name in target_names]
-        values = source.values[..., positions]
-        if getattr(self, "forcing_patch_input_time", False):
-            inputs = batch[self.forcing_patch_dataset]
-            if inputs.values.shape[1] != 1:
-                raise ValueError("Patch forcing conditioning requires a single input time")
-            positions = [inputs.name_to_index[name] for name in self.forcing_patch_variables]
-            values = torch.cat((inputs.values[..., positions], values), dim=-1)
-        values = values.reshape(-1, values.shape[-1])
-        # The datasets of a 'concat_channels' encoder share the edges of the first one.
+        """Project the forcings of each token's patch at the input and target times to the processor condition."""
         dataset = self.forcing_patch_dataset
+        values = []
+        for source, variables in (
+            (batch[dataset], self.forcing_patch_input_variables),
+            (target_forcings[dataset], self.forcing_patch_target_variables),
+        ):
+            if variables and source.values.shape[1] != 1:
+                raise ValueError("Patch forcing conditioning requires a single input time and a single target time")
+            values.append(source.values[..., [source.name_to_index[name] for name in variables]].flatten(0, -2))
+
+        encoder_name = self.dataset2encoder[dataset]
         if self._concat_channels_follower(dataset):
-            dataset = self.encoder2datasets[self.dataset2encoder[dataset]][0]
+            dataset = self.encoder2datasets[encoder_name][0]  # its edges are those of all source datasets
         edge_attr, edge_index, edge_shard_sizes = self.encoder_graph_provider[dataset].get_edges(
             batch_size=batch_size, model_comm_group=model_comm_group
         )
         shard_info = BipartiteGraphShardInfo(
             src_nodes=source.shard_sizes, dst_nodes=shard_sizes_hidden, edges=edge_shard_sizes
         )
-        values, num_tokens, edge_attr, edge_index, _ = shard_patch_graph(
-            (values, x_latent), edge_attr, edge_index, shard_info, model_comm_group
+        (values, x_latent), edge_attr, edge_index, _ = shard_patch_graph(
+            (torch.cat(values, dim=-1), x_latent), edge_attr, edge_index, shard_info, model_comm_group
         )
-        patches = gather_slots(values, edge_index, edge_attr[:, 0].long(), num_tokens, self.forcing_patch_num_slots)
-        return self.forcing_patch_projection(patches.flatten(1))
+        num_slots = self.encoder[encoder_name].num_slots
+        patches = gather_slots(
+            values[edge_index[0]], edge_index[1], edge_attr[:, 0].long(), x_latent.shape[0], num_slots
+        )
+        return self.forcing_patch_projection(patches)
 
     def _mapper_node_coords(
         self, component: str, mapper_config: DotDict, src_nodes: list[str], dst_nodes: list[str]
@@ -1073,13 +1066,12 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         shard_sizes_hidden: ShardSizes,
         batch_size: int,
         model_comm_group: ProcessGroup | None = None,
-        cond: Tensor | None = None,
+        **processor_kwargs,
     ) -> Tensor:
         """Turn the aggregated latent on ``hidden_name`` into the latent the decoders read.
 
         Runs the processor on that mesh, with the latent skip connection when it is enabled.
         """
-        processor_kwargs = {"cond": cond} if cond is not None else {}
         x_latent_proc = self._run_processor(
             self.processor,
             self.processor_graph_provider[hidden_name],

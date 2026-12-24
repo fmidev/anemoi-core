@@ -31,7 +31,7 @@ from anemoi.models.distributed.graph import halo_exchange, reduce_tensor, shard_
 from anemoi.models.distributed.shapes import BipartiteGraphShardInfo
 from anemoi.models.layers import patch_mapper
 from anemoi.models.layers.graph_provider import StaticGraphProvider
-from anemoi.models.layers.patch_mapper import PatchGatherMapper, PatchScatterMapper, scatter_slots
+from anemoi.models.layers.patch_mapper import PatchGatherMapper, PatchScatterMapper
 from anemoi.models.layers.utils import load_layer_kernels
 from tests.distributed._distributed_runner import _run_distributed_test
 from tests.distributed.patch_model import CASES, build_patch_graph, build_patch_model, synthetic_batch
@@ -216,9 +216,8 @@ def _scatter_own_tokens(mapper, provider, latent, sizes, num_nodes, group, add_o
     own_tokens = _local(get_balanced_partition_sizes(num_nodes[1], group.size()), group.rank())
     edge_attr, edge_index, _ = provider.get_edges(1)
     own = (edge_index[0] >= own_tokens.start) & (edge_index[0] < own_tokens.stop)
-    patches = mapper.readout(latent).reshape(len(latent), mapper.num_slots, -1)
     edges = edge_index[:, own] - edge_index.new_tensor([[own_tokens.start], [0]])
-    out = scatter_slots(patches, edges, edge_attr[own, 0].long(), num_nodes[0]).detach().nan_to_num(0.0)
+    out = mapper.map_patches(latent, edge_attr[own], edges, num_nodes[0])
     if add_over_ranks:
         dist.all_reduce(out, group=group)
     return out[_local(sizes, group.rank())]
