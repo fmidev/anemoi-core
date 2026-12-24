@@ -21,6 +21,7 @@ from anemoi.models.layers.activations import leaky_hardtanh
 from anemoi.models.preprocessing.normalization import (
     check_normalization_method,
     missing_statistics,
+    normalization_coefficients,
     normalize_value,
     remapped_statistics,
 )
@@ -157,7 +158,18 @@ class BaseNormalizedBounding(BaseBounding):
     #: The model interface sets ``statistics_remap`` to the dataset's normaliser remap.
     uses_statistics_remap = True
 
-    def __init__(self, *, variables: list[str], min_val: list[float], normalizer: list[str], **kwargs) -> None:
+    #: Default for models pickled without this option.
+    match_normalizer: bool = False
+
+    def __init__(
+        self,
+        *,
+        variables: list[str],
+        min_val: list[float],
+        normalizer: list[str],
+        match_normalizer: bool = False,
+        **kwargs,
+    ) -> None:
         """Initializes the normalized bounding.
 
         Parameters
@@ -170,10 +182,14 @@ class BaseNormalizedBounding(BaseBounding):
             Normalization method per variable, as configured for the variable in the
             :class:`~anemoi.models.preprocessing.normalizer.InputNormalizer` (see
             :data:`~anemoi.models.preprocessing.normalization.NORMALIZATION_STATISTICS`).
+        match_normalizer : bool, optional
+            Compute the limits with the arithmetic of the input normalizer, so that a value at a limit
+            is normalised to exactly that limit, by default False.
         """
         super().__init__(variables=variables)
         self.min_val = min_val
         self.normalizer = normalizer
+        self.match_normalizer = match_normalizer
         for method in self.normalizer:
             check_normalization_method(method, self.__class__.__name__)
         self._check_aligned("normalizer", normalizer)
@@ -207,7 +223,12 @@ class BaseNormalizedBounding(BaseBounding):
         """Normalise physical ``values`` with ``statistics`` already prepared for the thresholds."""
         normalized = torch.zeros(len(self.variables))
         for index, (variable, method) in enumerate(zip(self.variables, self.normalizer)):
-            normalized[index] = normalize_value(method, values[index], statistics, name_to_index[variable])
+            if self.match_normalizer:
+                mul, add = normalization_coefficients(method, statistics, name_to_index[variable], variable)
+                value, mul, add = torch.tensor([values[index], mul, add], dtype=torch.float32)
+                normalized[index] = value * mul + add
+            else:
+                normalized[index] = normalize_value(method, values[index], statistics, name_to_index[variable])
         return normalized
 
     def _normalized_thresholds(
@@ -225,7 +246,11 @@ class NormalizedReluBounding(BaseNormalizedBounding):
     """Bounding with a ReLU activation and customizable normalized thresholds."""
 
     def bound(self, data: torch.Tensor, indices: torch.Tensor, norm_min_val: torch.Tensor, **_kwargs) -> torch.Tensor:
-        data[..., indices] = torch.nn.functional.relu(data[..., indices] - norm_min_val) + norm_min_val
+        if self.match_normalizer:
+            values = data[..., indices]
+            data[..., indices] = torch.where(values <= norm_min_val, norm_min_val, values)
+        else:
+            data[..., indices] = torch.nn.functional.relu(data[..., indices] - norm_min_val) + norm_min_val
         return data
 
     def forward(self, x: "Source") -> "Source":
@@ -347,7 +372,7 @@ class NormalizedHardtanhBounding(BaseNormalizedBounding):
             :class:`~anemoi.models.preprocessing.normalizer.InputNormalizer` (see
             :data:`~anemoi.models.preprocessing.normalization.NORMALIZATION_STATISTICS`).
         """
-        super().__init__(variables=variables, min_val=min_val, normalizer=normalizer)
+        super().__init__(variables=variables, min_val=min_val, normalizer=normalizer, **kwargs)
         self._check_aligned("max_val", max_val)
         if any(lower > upper for lower, upper in zip(min_val, max_val)):
             raise ValueError(

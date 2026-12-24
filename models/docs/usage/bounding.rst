@@ -120,6 +120,10 @@ surface temperature above the freezing point of sea water:
      min_val: [-2] # physical units
      normalizer: [mean-std]
 
+With ``match_normalizer: true`` the limits are computed with the same
+arithmetic as the normalised data, so that a value at a limit is not
+moved by round-off.
+
 ``NormalizedHardtanhBounding`` takes ``max_val`` the same way, one physical
 value per variable. For example, to keep sea ice concentration in ``[0, 1]``:
 
