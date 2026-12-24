@@ -572,3 +572,23 @@ def test_normalized_bounding_rejects_unknown_methods_and_missing_statistics(sour
     statistics = {key: value for key, value in source.statistics.items() if key != "minimum"}
     with pytest.raises(ValueError, match=r"needs the statistics \['minimum'\]"):
         bounding(source.clone(statistics=statistics))
+
+
+@pytest.mark.parametrize("cls", [NormalizedReluBounding, NormalizedHardtanhBounding])
+def test_match_normalizer_uses_the_arithmetic_of_the_normalizer(cls):
+    """With ``match_normalizer``, a value at the limit is normalised to exactly the limit."""
+    names = [f"v{i}" for i in range(200)]
+    name_to_index = {name: i for i, name in enumerate(names)}
+    rng = np.random.default_rng(0)
+    statistics = {"mean": rng.uniform(1, 300, len(names)), "stdev": rng.uniform(0.1, 30, len(names))}
+    limits = rng.uniform(-5, 5, len(names)).tolist()
+    normalizer = InputNormalizer(config={"default": "mean-std"})
+    norm_mul, norm_add = normalizer.get_norm_parameters(statistics, name_to_index, torch.device("cpu"))
+    normalized_limits = torch.tensor(limits) * norm_mul + norm_add
+
+    kwargs = dict(variables=names, min_val=limits, normalizer=["mean-std"] * len(names))
+    if cls is NormalizedHardtanhBounding:
+        kwargs["max_val"] = [limit + 1 for limit in limits]
+    matched = cls(**kwargs, match_normalizer=True)
+    assert torch.equal(matched._compute_norm_min_val(name_to_index, statistics), normalized_limits)
+    assert not torch.equal(cls(**kwargs)._compute_norm_min_val(name_to_index, statistics), normalized_limits)

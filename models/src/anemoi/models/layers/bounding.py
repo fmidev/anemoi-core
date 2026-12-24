@@ -158,6 +158,9 @@ class BaseNormalizedBounding(BaseBounding):
     #: The model interface sets ``statistics_remap`` to the dataset's normaliser remap.
     uses_statistics_remap = True
 
+    #: Default for models pickled without this option.
+    match_normalizer: bool = False
+
     def __init__(
         self,
         *,
@@ -179,6 +182,9 @@ class BaseNormalizedBounding(BaseBounding):
             Normalization method per variable, as configured for the variable in the
             :class:`~anemoi.models.preprocessing.normalizer.InputNormalizer` (see
             :data:`~anemoi.models.preprocessing.normalization.NORMALIZATION_STATISTICS`).
+        match_normalizer : bool, optional
+            Compute the limits with the arithmetic of the input normalizer, so that a value at a limit
+            is normalised to exactly that limit, by default False.
         """
         super().__init__(variables=variables)
         self.min_val = min_val
@@ -217,11 +223,10 @@ class BaseNormalizedBounding(BaseBounding):
         """Normalise physical ``values`` with ``statistics`` already prepared for the thresholds."""
         normalized = torch.zeros(len(self.variables))
         for index, (variable, method) in enumerate(zip(self.variables, self.normalizer)):
-            if getattr(self, "match_normalizer", False):
+            if self.match_normalizer:
                 mul, add = normalization_coefficients(method, statistics, name_to_index[variable], variable)
-                normalized[index] = torch.tensor(values[index], dtype=torch.float32) * torch.tensor(
-                    mul, dtype=torch.float32
-                ) + torch.tensor(add, dtype=torch.float32)
+                value, mul, add = torch.tensor([values[index], mul, add], dtype=torch.float32)
+                normalized[index] = value * mul + add
             else:
                 normalized[index] = normalize_value(method, values[index], statistics, name_to_index[variable])
         return normalized
@@ -241,7 +246,7 @@ class NormalizedReluBounding(BaseNormalizedBounding):
     """Bounding with a ReLU activation and customizable normalized thresholds."""
 
     def bound(self, data: torch.Tensor, indices: torch.Tensor, norm_min_val: torch.Tensor, **_kwargs) -> torch.Tensor:
-        if getattr(self, "match_normalizer", False):
+        if self.match_normalizer:
             values = data[..., indices]
             data[..., indices] = torch.where(values > norm_min_val, values, norm_min_val)
         else:

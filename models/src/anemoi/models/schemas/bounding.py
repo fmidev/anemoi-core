@@ -84,7 +84,8 @@ class NormalizedReluBoundingSchema(BaseModel):
     variables: list[str]
     min_val: list[float]
     normalizer: list[str]
-    match_normalizer: bool = False
+    match_normalizer: bool = Field(default=False)
+    "Compute the limits with the arithmetic of the input normalizer. Default to False."
 
     @model_validator(mode="after")
     def check_num_normalizers_and_min_val_matches_num_variables(
@@ -114,8 +115,9 @@ class NormalizedHardtanhBoundingSchema(BaseModel):
     max_val: list[float]
     "Maximum values in physical units, one per variable."
     normalizer: list[str]
-    match_normalizer: bool = False
     "Normalization method per variable, as configured for that variable in the input normalizer."
+    match_normalizer: bool = Field(default=False)
+    "Compute the limits with the arithmetic of the input normalizer. Default to False."
 
     @model_validator(mode="after")
     def check_limits_match_variables(self) -> NormalizedHardtanhBoundingSchema:
