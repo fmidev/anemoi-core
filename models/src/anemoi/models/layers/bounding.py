@@ -21,8 +21,8 @@ from anemoi.models.layers.activations import leaky_hardtanh
 from anemoi.models.preprocessing.normalization import (
     check_normalization_method,
     missing_statistics,
-    normalize_value,
     normalization_coefficients,
+    normalize_value,
     remapped_statistics,
 )
 
@@ -158,7 +158,15 @@ class BaseNormalizedBounding(BaseBounding):
     #: The model interface sets ``statistics_remap`` to the dataset's normaliser remap.
     uses_statistics_remap = True
 
-    def __init__(self, *, variables: list[str], min_val: list[float], normalizer: list[str], match_normalizer: bool = False, **kwargs) -> None:
+    def __init__(
+        self,
+        *,
+        variables: list[str],
+        min_val: list[float],
+        normalizer: list[str],
+        match_normalizer: bool = False,
+        **kwargs,
+    ) -> None:
         """Initializes the normalized bounding.
 
         Parameters
@@ -211,7 +219,9 @@ class BaseNormalizedBounding(BaseBounding):
         for index, (variable, method) in enumerate(zip(self.variables, self.normalizer)):
             if getattr(self, "match_normalizer", False):
                 mul, add = normalization_coefficients(method, statistics, name_to_index[variable], variable)
-                normalized[index] = torch.tensor(values[index], dtype=torch.float32) * torch.tensor(mul, dtype=torch.float32) + torch.tensor(add, dtype=torch.float32)
+                normalized[index] = torch.tensor(values[index], dtype=torch.float32) * torch.tensor(
+                    mul, dtype=torch.float32
+                ) + torch.tensor(add, dtype=torch.float32)
             else:
                 normalized[index] = normalize_value(method, values[index], statistics, name_to_index[variable])
         return normalized
