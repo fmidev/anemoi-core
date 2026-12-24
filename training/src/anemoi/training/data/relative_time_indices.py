@@ -7,18 +7,16 @@
 # granted to it by virtue of its status as an intergovernmental organisation
 # nor does it submit to any jurisdiction.
 
-from typing import TYPE_CHECKING
+import datetime
 
+from anemoi.training.data.readers import DataReader, GriddedDataReader
 from anemoi.training.tasks.base import BaseTask
 from anemoi.utils.dates import frequency_to_string
-
-if TYPE_CHECKING:
-    from anemoi.training.data.readers import DataReader
 
 
 def compute_relative_date_indices(
     task: BaseTask,
-    data_readers: dict[str, "DataReader"],
+    data_readers: dict[str, DataReader],
     **kwargs,
 ) -> dict[str, list[int]]:
     """Compute relative date indices for each dataset based on task offsets."""
@@ -26,6 +24,16 @@ def compute_relative_date_indices(
 
     relative_date_indices = {}
     for name, dr in data_readers.items():
+        # The hours are excluded at the steps after the reference time, which must be the targets.
+        excludes_hours = isinstance(dr, GriddedDataReader) and bool(dr.excluded_target_hours)
+        if excludes_hours and not (
+            max(task.get_input_offsets()) <= datetime.timedelta(0) < min(task.get_output_offsets())
+        ):
+            msg = (
+                f"`excluded_target_hours` of `{name}` needs a task whose inputs are all at or before the "
+                f"reference time and whose targets are all after it, which `{task.name}` is not."
+            )
+            raise ValueError(msg)
         if any(o % dr.frequency for o in offsets):
             msg = (
                 f"The frequency of `{name}` ({frequency_to_string(dr.frequency)}) is not compatible "

@@ -16,8 +16,12 @@ import numpy as np
 import pytest
 
 from anemoi.training.data.multidataset import MultiDataset
-from anemoi.training.data.readers import GriddedDataReader, TrajectoryDataReader
+from anemoi.training.data.readers import GriddedDataReader, TrajectoryDataReader, create_reader
+from anemoi.training.data.relative_time_indices import compute_relative_date_indices
 from anemoi.training.data.usable_indices import Anchors, compute_valid_anchors
+from anemoi.training.schemas.dataloader import NativeDatasetSchema
+from anemoi.training.tasks import Autoencoder, Forecaster, OffsetForecaster, SpatialDownscaler, TemporalDownscaler
+from anemoi.training.tasks.base import BaseTask
 
 T0 = np.datetime64("2020-01-01T00:00:00", "s")
 HOUR = datetime.timedelta(hours=1)
@@ -227,3 +231,50 @@ class TestMultiDatasetSamplingStride:
         readers = {"f1": _trajectory(2, 4, sampling={"stride": 1}), "f2": _trajectory(2, 4)}
         with pytest.raises(ValueError, match="disagree on the sampling stride"):
             MultiDataset._sampling_stride(readers)
+
+
+@pytest.mark.parametrize("offsets", [[0, 1], [-1, 0, 1, 2]])
+def test_excluded_target_hours_apply_to_targets_only(offsets: list[int]) -> None:
+    reader = _gridded(length=48, frequency=HOUR)
+    everything = MultiDataset({"data": reader}, {"data": np.array(offsets)}).anchors.rows["data"][:, 1]
+    reader.excluded_target_hours = [10, 22]
+    kept = MultiDataset({"data": reader}, {"data": np.array(offsets)}).anchors.rows["data"][:, 1]
+    reads_excluded = [any((p + o) % 24 in (10, 22) for o in offsets if o > 0) for p in everything]
+    np.testing.assert_array_equal(kept, everything[~np.array(reads_excluded)])
+    assert 10 in kept  # an input at an excluded hour is kept
+
+
+@pytest.mark.parametrize(
+    ("task", "supported"),
+    [
+        (Forecaster(multistep_input=2, multistep_output=1, timestep="6H", rollout={"maximum": 2}), True),
+        (OffsetForecaster(input_offsets=["-6H", "0H"], output_offsets=["6H"]), True),
+        (TemporalDownscaler(input_timestep="6H", output_timestep="1H"), False),  # an input is after the reference time
+        (SpatialDownscaler(offsets=["0H"]), False),  # the target is at the reference time
+        (Autoencoder(), False),
+    ],
+)
+def test_excluded_target_hours_need_a_forecasting_task(task: BaseTask, supported: bool) -> None:
+    reader = _gridded(length=48, frequency=HOUR)
+    expected = compute_relative_date_indices(task, {"data": reader})
+    reader.excluded_target_hours = [10, 22]
+    if supported:
+        assert compute_relative_date_indices(task, {"data": reader}) == expected
+    else:
+        with pytest.raises(ValueError, match="excluded_target_hours"):
+            compute_relative_date_indices(task, {"data": reader})
+
+
+@pytest.mark.parametrize("hour", [-1, 24])
+def test_excluded_target_hours_must_be_hours(hour: int) -> None:
+    with pytest.raises(ValueError, match="excluded_target_hours"):
+        NativeDatasetSchema(dataset_config="data.zarr", excluded_target_hours=[hour])
+    with pytest.raises(ValueError, match="from 0 to 23"):
+        create_reader({"dataset_config": "data.zarr", "excluded_target_hours": [hour]})
+
+
+def test_excluded_target_hours_must_leave_samples() -> None:
+    reader = _gridded(length=48, frequency=HOUR)
+    reader.excluded_target_hours = tuple(range(24))
+    with pytest.raises(ValueError, match="No samples left"):
+        MultiDataset({"data": reader}, {"data": np.array([0, 1])})

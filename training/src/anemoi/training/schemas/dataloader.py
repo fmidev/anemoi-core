@@ -10,7 +10,7 @@
 
 import datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict, Field, NonNegativeInt, PositiveInt, RootModel, computed_field
@@ -86,6 +86,8 @@ class NativeDatasetSchema(BaseModel):
     "Starting datetime for sample of the dataset."
     end: str | int | None = Field(default=None)
     "Ending datetime [inclusive] for sample of the dataset."
+    excluded_target_hours: list[Annotated[int, Field(ge=0, le=23)]] = Field(default_factory=list)
+    "UTC hours that no target may have. Only for forecasts and gridded datasets without a trajectory. Default to none."
     tendency_statistics_file: str | None = Field(default=None)
     (
         "Path to an .npz file with the normalisation statistics (mean, minimum, maximum, stdev per variable) "

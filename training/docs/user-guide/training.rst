@@ -320,6 +320,14 @@ The same overall set of variables must be used throughout training,
 validation and test. If using different files, which contain different
 variables, the items listed in drop/select may vary.
 
+For a gridded dataset without a ``trajectory``, ``excluded_target_hours``
+(next to ``dataset_config``) lists UTC hours that no forecast target may
+have, for example ``[10, 22]``. A sample is left out if one of its time
+steps after the reference time is at such an hour. Steps at or before the
+reference time are not checked. The option needs a forecasting task: it is
+refused if an input lies after the reference time or a target does not, as
+in the downscalers and the autoencoder.
+
 .. literalinclude:: yaml/dataloader.yaml
    :language: yaml
 

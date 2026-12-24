@@ -33,6 +33,9 @@ class GriddedDataReader(BaseAnemoiReader):
     grid_shard_sizes: list[int] | None = None
     grid_shard_slice: slice | None = None
 
+    #: UTC hours that no target may have (set by :func:`~anemoi.training.data.readers.create_reader`).
+    excluded_target_hours: tuple[int, ...] = ()
+
     @property
     def layout(self) -> TensorLayout:
         """Return the gridded per-sample layout."""
