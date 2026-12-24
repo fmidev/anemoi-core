@@ -12,23 +12,40 @@ import numpy as np
 import torch
 import trimesh
 from scipy.spatial import cKDTree
+from torch_geometric.data import HeteroData
+from torch_geometric.data.storage import NodeStorage
 
 from anemoi.graphs.edges.builders.base import BaseEdgeConnectionBuilder
+from anemoi.graphs.generate.icosahedral_diamonds import _unit
 from anemoi.graphs.generate.transforms import latlon_rad_to_cartesian_np
 
 
-def _unit(x):
-    return x / np.linalg.norm(x, axis=-1, keepdims=True)
-
-
-def patch_slots(resolution, data_resolution=8):
-    """Return mesh vertices and labelled patch positions and geometry.
+def patch_slots(resolution: int, data_resolution: int = 8) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute the patch of every token of a refined icosahedron, with labelled slots.
 
     The patch points are the vertices of the mesh refined to ``data_resolution``, one (7 slots) or two
-    (19 slots) levels finer than the tokens.
+    (19 slots) levels finer than the tokens. Slot 0 is the token itself. Slot 1 lies towards the token's
+    neighbour nearest north, and the slots of a ring continue counter-clockwise viewed from outside.
+    The last slot of each ring is absent at the 12 pentagons.
 
-    Slot 1 is the coarse neighbour nearest north, with subsequent slots
-    counter-clockwise viewed from outside. Pentagon rings end in an absent slot.
+    Parameters
+    ----------
+    resolution : int
+        Refinement level of the tokens.
+    data_resolution : int, optional
+        Refinement level of the patch points, by default 8.
+
+    Returns
+    -------
+    vertices : np.ndarray
+        Unit vectors of the tokens, shape (tokens, 3).
+    points : np.ndarray
+        Unit vectors of the patch points, shape (edges, 3); a point shared by two tokens occurs twice.
+    tokens : np.ndarray
+        Token of each patch point, shape (edges,).
+    geometry : np.ndarray
+        Slot, angle from slot 1 in radians, distance relative to the mean of the ring, and sine and
+        cosine of the angle of slot 1 from north, shape (edges, 5).
     """
     mesh = trimesh.creation.icosphere(subdivisions=resolution)
     vertices = mesh.vertices
@@ -78,9 +95,35 @@ def patch_slots(resolution, data_resolution=8):
 
 
 class PatchSlotEdges(BaseEdgeConnectionBuilder):
-    """Connect R8 data points and R6 or R7 tokens with labelled slots."""
+    """Connect the points of a refined icosahedron (level 8) to the tokens (level 6 or 7) whose patch they are in.
 
-    def __init__(self, source_name, target_name, token_resolution, reverse=False, template_dataset=None):
+    The edges get the attribute ``patch_geometry`` with the slot and position of the point in the
+    patch (see :func:`patch_slots`), which the patch mappers of anemoi-models read. It comes from
+    the same computation as the connections, so this builder cannot be combined with others.
+
+    Parameters
+    ----------
+    source_name : str
+        The name of the source nodes.
+    target_name : str
+        The name of the target nodes.
+    token_resolution : int
+        Refinement level of the tokens, 6 (19 slots) or 7 (7 slots).
+    reverse : bool, optional
+        Connect tokens to points instead of points to tokens, by default False.
+    template_dataset : str, optional
+        Zarr store with the token (``node_index``) and ``patch_geometry`` of every source node, for
+        source nodes that are listed once per token and slot. Only for level 6. By default None.
+    """
+
+    def __init__(
+        self,
+        source_name: str,
+        target_name: str,
+        token_resolution: int,
+        reverse: bool = False,
+        template_dataset: str | None = None,
+    ) -> None:
         super().__init__(source_name, target_name)
         if token_resolution not in (6, 7):
             raise ValueError("Token resolution must be 6 or 7")
@@ -89,7 +132,8 @@ class PatchSlotEdges(BaseEdgeConnectionBuilder):
         self.reverse = reverse
         self.template_dataset = template_dataset
 
-    def compute_edge_index_from_coords(self, source_coords, target_coords):
+    def compute_edge_index_from_coords(self, source_coords: torch.Tensor, target_coords: torch.Tensor) -> torch.Tensor:
+        """Compute the edge index, and keep the patch geometry in the same order in ``self.geometry``."""
         data, hidden = (target_coords, source_coords) if self.reverse else (source_coords, target_coords)
         if self.template_dataset is not None:
             import zarr
@@ -125,10 +169,12 @@ class PatchSlotEdges(BaseEdgeConnectionBuilder):
         edge_index = np.stack((data_idx, hidden_idx[tokens]))
         return torch.as_tensor(edge_index[::-1].copy() if self.reverse else edge_index)
 
-    def compute_edge_index(self, source_nodes, target_nodes):
+    def compute_edge_index(self, source_nodes: NodeStorage, target_nodes: NodeStorage) -> torch.Tensor:
+        """Compute the edge indices from the coordinates of the nodes."""
         return self.compute_edge_index_from_coords(source_nodes.x, target_nodes.x)
 
-    def register_edges(self, graph):
+    def register_edges(self, graph: HeteroData) -> None:
+        """Register the edges and their ``patch_geometry`` in the graph in-place."""
         if "edge_index" in graph[self.name]:
             raise ValueError("PatchSlotEdges must be the sole edge builder")
         super().register_edges(graph)

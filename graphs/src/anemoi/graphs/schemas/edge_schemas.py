@@ -14,8 +14,6 @@ from pydantic import Field, PositiveFloat, PositiveInt, model_validator
 
 from anemoi.utils.schemas import BaseModel
 
-from .patch_slots import PatchSlotEdgeSchema
-
 
 class KNNEdgeSchema(BaseModel):
     target_: Literal["anemoi.graphs.edges.KNNEdges", "anemoi.graphs.edges.ReversedKNNEdges"] = Field(
@@ -128,6 +126,17 @@ class DelaunayEdgeSchema(BaseModel):
     "Mask to apply to source nodes of the edges. Default to None."
     target_mask_attr_name: str | None = Field(default=None, examples=["boundary_mask"])
     "Mask to apply to target nodes of the edges. Default to None."
+
+
+class PatchSlotEdgeSchema(BaseModel):
+    target_: Literal["anemoi.graphs.edges.builders.patch_slots.PatchSlotEdges"] = Field(..., alias="_target_")
+    "Labelled patch edges implementation from anemoi.graphs.edges.builders.patch_slots."
+    token_resolution: Literal[6, 7] = Field(examples=[6])
+    "Refinement level of the token mesh; the data grid is the mesh of level 8."
+    reverse: bool = Field(default=False)
+    "Connect tokens to data points instead of data points to tokens. Default to False."
+    template_dataset: str | None = Field(default=None)
+    "Zarr store with the token and patch geometry of every data node, for data nodes listed once per slot. Default to None."
 
 
 class EdgeAttributeSchema(BaseModel):
