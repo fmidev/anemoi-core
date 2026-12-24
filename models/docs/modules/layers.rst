@@ -38,6 +38,15 @@ This environment variable controls the number of chunks used in the
    :no-undoc-members:
    :show-inheritance:
 
+***************
+ Patch Mappers
+***************
+
+.. automodule:: anemoi.models.layers.patch_mapper
+   :members:
+   :no-undoc-members:
+   :show-inheritance:
+
 ************
  Processors
 ************
