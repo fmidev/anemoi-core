@@ -7,6 +7,7 @@
 # granted to it by virtue of its status as an intergovernmental organisation
 # nor does it submit to any jurisdiction.
 
+import datetime
 import logging
 from functools import cached_property
 
@@ -18,6 +19,7 @@ from anemoi.models.data import TensorLayout
 from anemoi.models.data.sample import GriddedSample, create_batched_struct
 from anemoi.models.distributed.balanced_partition import get_balanced_partition_sizes, get_partition_range
 from anemoi.training.data.readers.base import BaseAnemoiReader
+from anemoi.training.data.usable_indices import ReaderAnchors
 from anemoi.training.utils.time_indices import TimeIndices
 
 LOGGER = logging.getLogger(__name__)
@@ -32,6 +34,40 @@ class GriddedDataReader(BaseAnemoiReader):
     #: or ``None`` when a single reader reads the whole grid.
     grid_shard_sizes: list[int] | None = None
     grid_shard_slice: slice | None = None
+
+    #: UTC hours that no forecast target may have, or ``None`` if all are allowed.
+    excluded_target_hours: list[int] | None = None
+
+    def __init__(
+        self,
+        dataset_config: str | dict,
+        start: datetime.datetime | int | None = None,
+        end: datetime.datetime | int | None = None,
+        tendency_statistics_file: str | None = None,
+        excluded_target_hours: list[int] | None = None,
+    ) -> None:
+        """Open the dataset, as :class:`BaseAnemoiReader`, without the targets at ``excluded_target_hours`` (UTC)."""
+        super().__init__(dataset_config, start=start, end=end, tendency_statistics_file=tendency_statistics_file)
+        self.excluded_target_hours = excluded_target_hours
+
+    def valid_anchors(self, relative_indices: list[int] | np.ndarray) -> ReaderAnchors:
+        """Return the anchors that can be read and have no target at an excluded hour.
+
+        The targets are the dates at positive relative indices.
+        """
+        anchors = super().valid_anchors(relative_indices)
+        if not self.excluded_target_hours:
+            return anchors
+
+        targets = np.asarray(relative_indices)
+        target_dates = np.asarray(self.dates)[anchors.positions[:, None] + targets[targets > 0]]
+        target_hours = target_dates.astype("datetime64[h]").astype(np.int64) % 24
+        keep = ~np.isin(target_hours, self.excluded_target_hours).any(axis=1)
+        return ReaderAnchors(
+            times=anchors.times[keep],
+            sequences=anchors.sequences[keep],
+            positions=anchors.positions[keep],
+        )
 
     @property
     def layout(self) -> TensorLayout:

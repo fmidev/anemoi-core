@@ -111,6 +111,17 @@ class TestReaderValidAnchors:
         table = _trajectory(num_base_dates=4, num_steps=3, missing={1, 3}).valid_anchors([0])
         assert set(table.sequences.tolist()) == {0, 2}
 
+    @pytest.mark.parametrize("offsets", [[0, 1], [-1, 0, 1, 2]])
+    def test_gridded_excluded_target_hours_apply_to_targets_only(self, offsets: list[int]) -> None:
+        reader = _gridded(length=48, frequency=HOUR)
+        everything = reader.valid_anchors(offsets).positions
+        reader.excluded_target_hours = [10, 22]
+        table = reader.valid_anchors(offsets)
+        reads_excluded = [any((p + o) % 24 in (10, 22) for o in offsets if o > 0) for p in everything]
+        np.testing.assert_array_equal(table.positions, everything[~np.array(reads_excluded)])
+        np.testing.assert_array_equal(table.times, reader.dates[table.positions])
+        assert 10 in table.positions  # an input at an excluded hour is kept
+
 
 class TestSingleReaderStride:
     """With one reader the stride counts that reader's positions, as before."""
