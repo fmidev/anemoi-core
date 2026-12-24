@@ -117,6 +117,9 @@ class PatchSlotEdges(BaseEdgeConnectionBuilder):
         if they are two levels finer.
     reverse : bool, optional
         Connect tokens to points instead of points to tokens, by default False.
+    template_dataset : str, optional
+        Zarr store with the token (``node_index``) and ``patch_geometry`` of every source node, for
+        source nodes that are listed once per token and slot. Only for level 6. By default None.
     """
 
     def __init__(
@@ -125,14 +128,42 @@ class PatchSlotEdges(BaseEdgeConnectionBuilder):
         target_name: str,
         token_resolution: int,
         reverse: bool = False,
+        template_dataset: str | None = None,
     ) -> None:
         super().__init__(source_name, target_name)
         self.token_resolution = token_resolution
         self.reverse = reverse
+        self.template_dataset = template_dataset
 
     def compute_edge_index_from_coords(self, source_coords: torch.Tensor, target_coords: torch.Tensor) -> torch.Tensor:
         """Compute the edge index, and keep the patch geometry in the same order in ``self.geometry``."""
         data, hidden = (target_coords, source_coords) if self.reverse else (source_coords, target_coords)
+        if self.template_dataset is not None:
+            import zarr
+
+            if self.reverse or self.token_resolution != 6:
+                raise ValueError("Templates require forward R6 edges")
+            store = zarr.open_group(self.template_dataset, mode="r")
+            tokens = store["node_index"][:]
+            geometry = store["patch_geometry"][:]
+            coords = np.deg2rad(np.column_stack((store["latitudes"][:], store["longitudes"][:])))
+            xyz = latlon_rad_to_cartesian_np(coords)
+            data_xyz = latlon_rad_to_cartesian_np(data.cpu().numpy().astype(np.float64))
+            hidden_xyz = latlon_rad_to_cartesian_np(hidden.cpu().numpy().astype(np.float64))
+            centres = geometry[:, 0] == 0
+            if len(tokens) != len(data_xyz) or not np.allclose(xyz, data_xyz, atol=1e-6):
+                raise ValueError("Template data node ordering does not match metadata")
+            if not np.array_equal(tokens[centres], np.arange(len(hidden_xyz))) or not np.allclose(
+                xyz[centres], hidden_xyz, atol=1e-6
+            ):
+                raise ValueError("Template token ordering does not match metadata")
+            slots = geometry[:, 0]
+            if not np.isin(slots, np.arange(19)).all() or not np.isin(tokens, tokens[centres]).all():
+                raise ValueError("Template slots must be from 0 to 18, and template tokens must be hidden nodes")
+            if len(np.unique(np.column_stack((tokens, slots)), axis=0)) != len(tokens):
+                raise ValueError("Template slots must be unique for each token")
+            self.geometry = torch.as_tensor(geometry, dtype=torch.float32, device=self.device)
+            return torch.as_tensor(np.stack((np.arange(len(tokens)), tokens)))
         data_resolution = IcosahedralDiamonds.from_num_points(len(data)).resolution
         vertices, points, tokens, geometry = patch_slots(self.token_resolution, data_resolution)
         data_xyz = latlon_rad_to_cartesian_np(data.cpu().numpy().astype(np.float64))

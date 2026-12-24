@@ -135,6 +135,8 @@ class PatchSlotEdgeSchema(BaseModel):
     "Refinement level of the token mesh; the data grid is the same mesh refined once or twice more."
     reverse: bool = Field(default=False)
     "Connect tokens to data points instead of data points to tokens. Default to False."
+    template_dataset: str | None = Field(default=None)
+    "Zarr store with the token and patch geometry of every data node, for data nodes listed once per slot. Default to None."
 
 
 class EdgeAttributeSchema(BaseModel):

@@ -38,8 +38,15 @@ The builder also sets the edge attribute ``patch_geometry``, with the slot
 and the position of the point in the patch, which the patch mappers of
 ``anemoi-models`` read.
 
+If the source nodes are listed once per token and slot, for example the
+points of a regular hexagonal template around every token,
+``template_dataset`` names the Zarr store with the token (``node_index``)
+and the ``patch_geometry`` of every source node. Both sets of nodes must
+then be in the order of the store, and the source nodes need not form a
+refined icosahedron. This is available for level 6 only.
+
 .. note::
 
-   This builder must be the only one of its edges, and both sets of nodes
-   must be refined icosahedra, such as those of ``TriNodes``. Their order
-   does not matter.
+   This builder must be the only one of its edges. Without
+   ``template_dataset``, both sets of nodes must be refined icosahedra,
+   such as those of ``TriNodes``, and their order does not matter.

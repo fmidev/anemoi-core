@@ -7,11 +7,14 @@
 # granted to it by virtue of its status as an intergovernmental organisation
 # nor does it submit to any jurisdiction.
 
+import numpy as np
 import pytest
 import torch
 from torch_geometric.data import HeteroData
 
 from anemoi.graphs.edges import KNNEdges, PatchSlotEdges
+from anemoi.graphs.edges.builders.patch_slots import patch_slots
+from anemoi.graphs.generate.transforms import cartesian_to_latlon_rad
 from anemoi.graphs.nodes import TriNodes
 
 TOKEN_RESOLUTION = 2
@@ -82,3 +85,49 @@ def test_other_builders_can_use_the_attribute_name():
     graph["data", "to", "hidden"].patch_geometry = torch.zeros(graph["data", "to", "hidden"].num_edges, 5)
     KNNEdges("data", "hidden", 2).update_graph(graph)
     assert graph["data", "to", "hidden"].num_edges == 2 * graph["hidden"].num_nodes
+
+
+def _template_store(path, tokens: np.ndarray, geometry: np.ndarray, coords: np.ndarray) -> str:
+    """Write a template store with one row per token and slot."""
+    zarr = pytest.importorskip("zarr")
+    latitudes, longitudes = np.rad2deg(coords).T
+    store = zarr.open_group(str(path / "templates.zarr"), mode="w")
+    for name, values in dict(
+        node_index=tokens, patch_geometry=geometry, latitudes=latitudes, longitudes=longitudes
+    ).items():
+        store[name] = values
+    return str(path / "templates.zarr")
+
+
+def _template_graph(vertices: np.ndarray, coords: np.ndarray) -> HeteroData:
+    graph = HeteroData()
+    graph["templates"].x = torch.as_tensor(coords, dtype=torch.float32)
+    graph["hidden"].x = torch.as_tensor(cartesian_to_latlon_rad(vertices), dtype=torch.float32)
+    return graph
+
+
+def test_template_dataset(tmp_path):
+    """Nodes listed once per token and slot get the token and geometry of the store, and must be in its order."""
+    vertices, points, tokens, geometry = patch_slots(TOKEN_RESOLUTION, TOKEN_RESOLUTION + 2)
+    coords = cartesian_to_latlon_rad(points)
+    graph = _template_graph(vertices, coords)
+    template_dataset = _template_store(tmp_path, tokens, geometry, coords)
+    builder = PatchSlotEdges("templates", "hidden", 6, template_dataset=template_dataset)
+    edges = builder.update_graph(graph)["templates", "to", "hidden"]
+    assert torch.equal(edges.edge_index.cpu(), torch.as_tensor(np.stack((np.arange(len(tokens)), tokens))))
+    assert torch.equal(edges.patch_geometry.cpu(), torch.as_tensor(geometry, dtype=torch.float32))
+
+    graph["templates"].x = graph["templates"].x.flip(0)
+    with pytest.raises(ValueError, match="node ordering"):
+        builder.compute_edge_index(graph["templates"], graph["hidden"])
+
+
+@pytest.mark.parametrize(("slot", "message"), [(19, "from 0 to 18"), (-1, "from 0 to 18"), (1, "unique")])
+def test_template_slots_are_checked(tmp_path, slot: int, message: str):
+    vertices, points, tokens, geometry = patch_slots(TOKEN_RESOLUTION, TOKEN_RESOLUTION + 2)
+    coords = cartesian_to_latlon_rad(points)
+    geometry[geometry[:, 0] == 2, 0] = slot
+    graph = _template_graph(vertices, coords)
+    template_dataset = _template_store(tmp_path, tokens, geometry, coords)
+    with pytest.raises(ValueError, match=message):
+        PatchSlotEdges("templates", "hidden", 6, template_dataset=template_dataset).update_graph(graph)
