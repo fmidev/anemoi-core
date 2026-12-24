@@ -30,13 +30,13 @@ from anemoi.models.distributed.shapes import (
     get_shard_sizes,
 )
 from anemoi.models.distributed.utils import model_is_distributed
+from anemoi.models.layers.block import GraphTransformerProcessorBlock
 from anemoi.models.layers.bounding import apply_boundings
 from anemoi.models.layers.graph_provider import BaseGraphProvider, create_graph_provider
 from anemoi.models.layers.node_embedder import NOOP_NODE_EMBEDDER_TARGET, NoOpNodeEmbedder, is_noop_node_embedder_config
-from anemoi.models.layers.processor import NoOpProcessor
-from anemoi.models.layers.patch_mapper import PatchGatherMapper, gather_slots
 from anemoi.models.layers.normalization import ConditionalLayerNorm
-from anemoi.models.layers.block import GraphTransformerProcessorBlock
+from anemoi.models.layers.patch_mapper import PatchGatherMapper, gather_slots, shard_patch_graph
+from anemoi.models.layers.processor import NoOpProcessor
 from anemoi.models.models import BaseGraphModel
 from anemoi.models.models.base import DatasetFusingStrategy
 from anemoi.utils.config import DotDict
@@ -509,15 +509,14 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         self._build_processing_networks(model_config.processor)
         conditioning = model_config.get("patch_forcing_conditioning")
         if conditioning is not None:
-            self._build_patch_forcing_conditioning(conditioning, static_graph)
+            self._build_patch_forcing_conditioning(conditioning)
 
         self._build_decoding_graphproviders(model_config.decoders, static_graph, dynamic_graph_config)
         self._build_decoding_networks(model_config.decoders)
 
-    def _build_patch_forcing_conditioning(self, config: DotDict, graph: HeteroData) -> None:
+    def _build_patch_forcing_conditioning(self, config: DotDict) -> None:
         """Build one shared projection of forcing slots onto the processor mesh."""
         dataset = config.dataset
-        hidden = self.dataset2hidden[dataset]
         mapper = self.encoder[self.dataset2encoder[dataset]]
         if not isinstance(mapper, PatchGatherMapper):
             raise ValueError("Patch forcing conditioning requires a patch gather encoder")
@@ -528,12 +527,12 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         blocks = [block for block in self.processor.modules() if isinstance(block, GraphTransformerProcessorBlock)]
         if not blocks or any(
             not isinstance(norm, ConditionalLayerNorm) or norm.scale.in_features != config.width
-            for block in blocks for norm in (block.layer_norm_attention, block.layer_norm_mlp_dst)
+            for block in blocks
+            for norm in (block.layer_norm_attention, block.layer_norm_mlp_dst)
         ):
-            raise ValueError("Patch forcing conditioning requires conditional processor layer norms of the configured width")
-        edges = graph[dataset, "to", hidden]
-        self.register_buffer("forcing_patch_edges", edges.edge_index.long(), persistent=False)
-        self.register_buffer("forcing_patch_slots", edges.patch_geometry[:, 0].long(), persistent=False)
+            raise ValueError(
+                "Patch forcing conditioning requires conditional processor layer norms of the configured width"
+            )
         self.forcing_patch_dataset = dataset
         self.forcing_patch_variables = list(config.variables)
         self.forcing_patch_num_slots = mapper.num_slots
@@ -549,11 +548,17 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             num_features += len(config.variables)
         self.forcing_patch_projection = torch.nn.Linear(mapper.num_slots * num_features, config.width)
 
-    def _patch_forcing_condition(self, batch: Batch, target_forcings: Batch, num_tokens: int, batch_size: int,
-                                 model_comm_group: ProcessGroup | None) -> Tensor:
+    def _patch_forcing_condition(
+        self,
+        batch: Batch,
+        target_forcings: Batch,
+        x_latent: Tensor,
+        *,
+        batch_size: int,
+        shard_sizes_hidden: ShardSizes,
+        model_comm_group: ProcessGroup | None = None,
+    ) -> Tensor:
         """Gather input- and target-time forcing values into the labelled R8 patch slots."""
-        if model_comm_group is not None:
-            raise ValueError("Patch forcing conditioning requires an unsharded grid")
         source = target_forcings[self.forcing_patch_dataset]
         if source.values.shape[1] != 1:
             raise ValueError("Patch forcing conditioning requires a single target time")
@@ -567,16 +572,16 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             positions = [inputs.name_to_index[name] for name in self.forcing_patch_variables]
             values = torch.cat((inputs.values[..., positions], values), dim=-1)
         values = values.reshape(-1, values.shape[-1])
-        edge_index = self.forcing_patch_edges
-        slots = self.forcing_patch_slots
-        if batch_size > 1:
-            if values.shape[0] % batch_size or num_tokens % batch_size:
-                raise ValueError("Patch forcing conditioning requires equal grid sizes per sample")
-            offsets = torch.arange(batch_size, device=values.device)
-            strides = edge_index.new_tensor([values.shape[0] // batch_size, num_tokens // batch_size])
-            edge_index = (edge_index[:, None, :] + strides[:, None, None] * offsets[None, :, None]).reshape(2, -1)
-            slots = slots.repeat(batch_size)
-        patches = gather_slots(values, edge_index, slots, num_tokens, self.forcing_patch_num_slots)
+        edge_attr, edge_index, edge_shard_sizes = self.encoder_graph_provider[self.forcing_patch_dataset].get_edges(
+            batch_size=batch_size, model_comm_group=model_comm_group
+        )
+        shard_info = BipartiteGraphShardInfo(
+            src_nodes=source.shard_sizes, dst_nodes=shard_sizes_hidden, edges=edge_shard_sizes
+        )
+        values, num_tokens, edge_attr, edge_index, _ = shard_patch_graph(
+            (values, x_latent), edge_attr, edge_index, shard_info, model_comm_group
+        )
+        patches = gather_slots(values, edge_index, edge_attr[:, 0].long(), num_tokens, self.forcing_patch_num_slots)
         return self.forcing_patch_projection(patches.flatten(1))
 
     def _mapper_node_coords(
@@ -1299,7 +1304,12 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         processor_kwargs = {}
         if hasattr(self, "forcing_patch_projection"):
             processor_kwargs["cond"] = self._patch_forcing_condition(
-                batch, target_forcings, len(x_latent), batch_size, model_comm_group
+                batch,
+                target_forcings,
+                x_latent,
+                batch_size=batch_size,
+                shard_sizes_hidden=shard_sizes_hidden,
+                model_comm_group=model_comm_group,
             )
         x_latent_proc = self._process(
             x_latent,
