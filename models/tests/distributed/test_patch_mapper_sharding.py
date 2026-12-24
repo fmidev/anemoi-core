@@ -38,6 +38,11 @@ from tests.distributed.patch_model import CASES, build_patch_graph, build_patch_
 
 TOLERANCE = {torch.float64: 1e-10, torch.float32: 1e-5}
 NUM_STEPS = 3
+SETTINGS = {
+    "no checkpointing": dict(gradient_checkpointing=False),
+    "5 chunks": dict(num_chunks=5),
+    "5 chunks, no checkpointing": dict(num_chunks=5, gradient_checkpointing=False),
+}
 
 
 def _assert_close(actual, expected, dtype, name, scale=None):
@@ -365,6 +370,36 @@ def test_sharded_model_matches_whole_model(distributed_backend, distributed_worl
         world_size=distributed_world_size,
         case=case,
     )
+
+
+def _check_settings(*, rank, world_size, device, group, case):
+    """Chunks and activation checkpointing change neither the output nor the gradients."""
+    dtype = torch.float64
+    results = []
+    for settings in (None, *SETTINGS.values()):
+        model = build_patch_model(**CASES[case], dtype=dtype, mapper_settings=settings)
+        results.append(_train(model, synthetic_batch(model, 1, dtype), group))
+    output_ref, losses_ref, gradients_ref = results[0]
+    for name, (output, losses, gradients) in zip(SETTINGS, results[1:], strict=True):
+        _assert_close(output, output_ref, dtype, f"output with {name}")
+        _assert_close(losses, losses_ref, dtype, f"loss with {name}")
+        _compare_gradients(gradients, gradients_ref, dtype)
+
+
+SETTINGS_CASES = ["7 slots, 2 hops, all options", "19 slots, 1 hop, all options"]
+
+
+@pytest.mark.parametrize("case", SETTINGS_CASES)
+def test_mapper_settings_do_not_change_the_whole_model(case):
+    _check_settings(rank=0, world_size=1, device="cpu", group=None, case=case)
+
+
+@pytest.mark.distributed
+@pytest.mark.parametrize("case", SETTINGS_CASES)
+def test_mapper_settings_do_not_change_the_sharded_model(distributed_backend, distributed_world_size, case):
+    if distributed_backend != "gloo":
+        pytest.skip("The comparison runs on CPU only.")
+    _run_distributed_test(_check_settings, backend=distributed_backend, world_size=distributed_world_size, case=case)
 
 
 def _check_data_parallel(*, rank, world_size, device, group, case):

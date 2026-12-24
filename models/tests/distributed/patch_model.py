@@ -197,13 +197,17 @@ def build_patch_model(
     upstream_mappers: bool = False,
     concat_channels: bool = False,
     dtype: torch.dtype = torch.float64,
+    mapper_settings: dict | None = None,
 ) -> torch.nn.Module:
     """A deterministic encoder-processor-decoder model with random weights that do not depend on ``dtype``."""
     datasets = ["data", "extra"] if concat_channels else ["data", "templates"] if options else ["data"]
     graph = build_patch_graph(num_slots, hops)
+    config = _model_config(num_slots, options, upstream_mappers, concat_channels)
+    for component in (*config.encoders.values(), *config.decoders.values()):
+        component.mapper.update(mapper_settings or {})
     torch.manual_seed(1)
     model = AnemoiModelEncProcDec(
-        model_config=_model_config(num_slots, options, upstream_mappers, concat_channels),
+        model_config=config,
         static_graph_data=graph,
         dynamic_graph_config=DotDict({"nodes": {}, "edges": {}}),
         data_indices={

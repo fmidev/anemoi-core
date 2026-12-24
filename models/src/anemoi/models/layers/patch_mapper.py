@@ -22,13 +22,15 @@ from anemoi.models.distributed.graph import ensure_sharded, gather_tensor, halo_
 from anemoi.models.distributed.halo import build_halo_info
 from anemoi.models.distributed.khop_edges import (
     ANEMOI_DEBUG_SHARDING,
+    GraphPartition,
+    build_graph_partition,
     build_graph_partition_from_shard_info,
     ensure_edges_are_dst_sorted,
 )
 from anemoi.models.distributed.shapes import BipartiteGraphShardInfo
 from anemoi.models.distributed.utils import model_is_distributed
-from anemoi.models.layers.mapper import BaseMapper
-from anemoi.models.layers.utils import refuse_dropout_when_sharded
+from anemoi.models.layers.mapper import NUM_CHUNKS_INFERENCE_MAPPER, BaseMapper
+from anemoi.models.layers.utils import maybe_checkpoint, refuse_dropout_when_sharded
 
 
 def gather_slots(values: Tensor, tokens: Tensor, slots: Tensor, num_tokens: int, num_slots: int) -> Tensor:
@@ -116,6 +118,7 @@ class PatchBaseMapper(BaseMapper, ABC):
         num_channels: int,
         num_slots: int,
         edge_dim: int,
+        num_chunks: int = 1,
         **kwargs,
     ) -> None:
         """Initialize PatchBaseMapper.
@@ -128,6 +131,8 @@ class PatchBaseMapper(BaseMapper, ABC):
             Number of slots per token
         edge_dim : int
             Edge feature dimension, five for the patch geometry
+        num_chunks : int, optional
+            Number of chunks to split the destination nodes into, by default 1
         **kwargs : dict
             Arguments of :class:`~anemoi.models.layers.mapper.BaseMapper`
         """
@@ -135,6 +140,7 @@ class PatchBaseMapper(BaseMapper, ABC):
         if edge_dim != 5:
             raise ValueError(f"{self.__class__.__name__} needs the five columns of patch_geometry, got {edge_dim}.")
         self.num_slots = num_slots
+        self.num_chunks = num_chunks
 
     def pre_process(self, x: PairTensor) -> PairTensor:
         return x
@@ -145,6 +151,12 @@ class PatchBaseMapper(BaseMapper, ABC):
     @abstractmethod
     def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
         """Compute the output at ``num_dst`` destination nodes from all their edges."""
+
+    def run_chunk(
+        self, chunk_partition: GraphPartition, chunk_id: int, x: PairTensor, edge_attr: Tensor, edge_index: Adj
+    ) -> Tensor:
+        (x_src, x_dst), edge_attr, edge_index, _ = chunk_partition.materialise(chunk_id, x, edge_attr, edge_index)
+        return self.map_patches(x_src, edge_attr, edge_index, x_dst.shape[0])
 
     def forward(
         self,
@@ -171,7 +183,17 @@ class PatchBaseMapper(BaseMapper, ABC):
             self.pre_process(x), edge_attr, edge_index, shard_info, model_comm_group
         )
 
-        out_dst = self.post_process(self.map_patches(x[0], edge_attr, edge_index, x[1].shape[0]))
+        num_chunks = max(self.num_chunks, NUM_CHUNKS_INFERENCE_MAPPER)
+        chunk_partition = build_graph_partition(edge_index, num_chunks, (x[0].shape[0], x[1].shape[0]))
+        out_dst = torch.cat(
+            [
+                maybe_checkpoint(
+                    self.run_chunk, self.gradient_checkpointing, chunk_partition, chunk_id, x, edge_attr, edge_index
+                )
+                for chunk_id in range(num_chunks)
+            ]
+        )
+        out_dst = self.post_process(out_dst)
 
         if not keep_x_dst_sharded:
             out_dst = gather_tensor(out_dst, 0, shard_info.dst_nodes, model_comm_group)
