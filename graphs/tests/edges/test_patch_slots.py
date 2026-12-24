@@ -7,11 +7,14 @@
 # granted to it by virtue of its status as an intergovernmental organisation
 # nor does it submit to any jurisdiction.
 
+import numpy as np
 import pytest
 import torch
 from torch_geometric.data import HeteroData
 
 from anemoi.graphs.edges import PatchSlotEdges
+from anemoi.graphs.edges.builders.patch_slots import patch_slots
+from anemoi.graphs.generate.transforms import cartesian_to_latlon_rad
 from anemoi.graphs.nodes import TriNodes
 
 TOKEN_RESOLUTION = 2
@@ -52,3 +55,28 @@ def test_patches_do_not_depend_on_the_order_of_the_data_nodes(refinement: int, r
     assert not torch.equal(nodes, permuted_nodes)
     assert torch.equal(order[permuted_nodes[present]], nodes[present])
     assert torch.equal(geometry, permuted_geometry)
+
+
+def test_template_dataset(tmp_path):
+    """Nodes listed once per token and slot get the token and geometry of the store, and must be in its order."""
+    zarr = pytest.importorskip("zarr")
+    vertices, points, tokens, geometry = patch_slots(TOKEN_RESOLUTION, TOKEN_RESOLUTION + 2)
+    coords = cartesian_to_latlon_rad(points)
+    latitudes, longitudes = np.rad2deg(coords).T
+    store = zarr.open_group(str(tmp_path / "templates.zarr"), mode="w")
+    for name, values in dict(
+        node_index=tokens, patch_geometry=geometry, latitudes=latitudes, longitudes=longitudes
+    ).items():
+        store[name] = values
+
+    graph = HeteroData()
+    graph["templates"].x = torch.as_tensor(coords, dtype=torch.float32)
+    graph["hidden"].x = torch.as_tensor(cartesian_to_latlon_rad(vertices), dtype=torch.float32)
+    builder = PatchSlotEdges("templates", "hidden", 6, template_dataset=str(tmp_path / "templates.zarr"))
+    edges = builder.update_graph(graph)["templates", "to", "hidden"]
+    assert torch.equal(edges.edge_index.cpu(), torch.as_tensor(np.stack((np.arange(len(tokens)), tokens))))
+    assert torch.equal(edges.patch_geometry.cpu(), torch.as_tensor(geometry, dtype=torch.float32))
+
+    graph["templates"].x = graph["templates"].x.flip(0)
+    with pytest.raises(ValueError, match="node ordering"):
+        builder.compute_edge_index(graph["templates"], graph["hidden"])

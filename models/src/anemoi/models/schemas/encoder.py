@@ -99,6 +99,8 @@ class PatchGatherMapperSchema(PointWiseMapperComponent):
     "Number of slots per token: 7 for tokens one refinement level above the data grid, 19 for two."
     num_chunks: PositiveInt = Field(default=1)
     "Number of chunks to divide the layer into. Default to 1."
+    exclude_channels: list[NonNegativeInt] = Field(default_factory=list)
+    "Positions of the input channels that the encoder does not read. Default to none."
     sub_graph_edge_attributes: list[str] = Field(default_factory=lambda: ["patch_geometry"])
     "Edge attributes to consider in the model component features."
 

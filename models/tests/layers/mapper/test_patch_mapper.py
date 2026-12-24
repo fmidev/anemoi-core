@@ -25,7 +25,7 @@ from tests.distributed import patch_model
 
 NUM_SLOTS = 7
 MAPPERS = {
-    PatchGatherMapper: (("data", "hidden"), dict(in_channels_src=3)),
+    PatchGatherMapper: (("data", "hidden"), dict(in_channels_src=3, exclude_channels=[1])),
     PatchScatterMapper: (("hidden", "data"), dict(in_channels_src=8, out_channels_dst=3, readout_scale=[1, 2, 0.5])),
 }
 

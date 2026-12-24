@@ -1964,19 +1964,30 @@ class PatchBaseMapper(BaseMapper, ABC):
 class PatchGatherMapper(PatchBaseMapper):
     """Patch Mapper from data -> hidden: one linear projection of all the points of a token."""
 
-    def __init__(self, **kwargs) -> None:
+    def __init__(self, *, exclude_channels: Optional[list[int]] = None, **kwargs) -> None:
         """Initialize PatchGatherMapper.
 
         Parameters
         ----------
+        exclude_channels : list[int], optional
+            Positions of the source channels that are not read, by default None
         **kwargs : dict
             Arguments of :class:`PatchBaseMapper`
         """
         super().__init__(**kwargs)
-        num_inputs = self.num_slots * (self.in_channels_src + 3) + 2
+        excluded = set(exclude_channels or [])
+        if not excluded <= set(range(self.in_channels_src)):
+            raise ValueError("Excluded channels must be valid source feature indices")
+        self.keep_channels = [i for i in range(self.in_channels_src) if i not in excluded] if excluded else None
+
+        num_inputs = self.num_slots * (self.in_channels_src - len(excluded) + 3) + 2
         self.projection = self.layer_factory.Linear(num_inputs, self.hidden_dim)
         if self.cpu_offload:
             self.projection = offload_wrapper(self.projection)
+
+    def pre_process(self, x: PairTensor) -> PairTensor:
+        x_src, x_dst = x
+        return x_src if self.keep_channels is None else x_src[:, self.keep_channels], x_dst
 
     def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
         src, dst = edge_index
