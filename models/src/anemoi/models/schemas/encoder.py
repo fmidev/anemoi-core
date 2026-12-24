@@ -9,7 +9,7 @@
 
 from typing import Any, Literal, Optional, Union
 
-from pydantic import ConfigDict, Field, NonNegativeFloat, NonNegativeInt, model_validator
+from pydantic import ConfigDict, Field, NonNegativeFloat, NonNegativeInt, PositiveInt, model_validator
 
 from .common_components import (
     GNNModelComponent,
@@ -88,6 +88,21 @@ class TransformerEncoderSchema(TransformerModelComponent):
     @model_validator(mode="after")
     def check_neighbourhood(self) -> Any:
         return check_neighbourhood_attention(self)
+
+
+class PatchGatherMapperSchema(PointWiseMapperComponent):
+    target_: Literal["anemoi.models.layers.patch_mapper.PatchGatherMapper"] = Field(..., alias="_target_")
+    "Patch encoder object from anemoi.models.layers.patch_mapper."
+    num_channels: NonNegativeInt = Field(example=512)
+    "Width of the tokens."
+    num_slots: Literal[7, 19] = Field(example=19)
+    "Number of slots per token: 7 for tokens one refinement level above the data grid, 19 for two."
+    num_chunks: PositiveInt = Field(default=1)
+    "Number of chunks to divide the layer into. Default to 1."
+    exclude_channels: list[NonNegativeInt] = Field(default_factory=list)
+    "Positions of the input channels that the encoder does not read. Default to none."
+    sub_graph_edge_attributes: list[str] = Field(default_factory=lambda: ["patch_geometry"])
+    "Edge attributes to consider in the model component features."
 
 
 class PointWiseForwardMapperSchema(PointWiseMapperComponent):

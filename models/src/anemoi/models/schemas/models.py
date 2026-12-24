@@ -27,16 +27,17 @@ from .bounding import BoundingSchema
 from .decoder import (
     GNNDecoderSchema,  # noqa: TC001
     GraphTransformerDecoderSchema,  # noqa: TC001
+    PatchScatterMapperSchema,  # noqa: TC001
     PointWiseBackwardMapperSchema,  # noqa: TC001
     TransformerDecoderSchema,  # noqa: TC001
 )
 from .encoder import (
     GNNEncoderSchema,  # noqa: TC001
     GraphTransformerEncoderSchema,  # noqa: TC001
+    PatchGatherMapperSchema,  # noqa: TC001
     PointWiseForwardMapperSchema,  # noqa: TC001
     TransformerEncoderSchema,  # noqa: TC001
 )
-from .patch_mapper import PatchGatherMapperSchema, PatchScatterMapperSchema
 from .processor import (
     GNNProcessorSchema,  # noqa: TC001
     GraphTransformerProcessorSchema,  # noqa: TC001
@@ -231,10 +232,13 @@ class DecodersSchema(BaseModel):
 
 class PatchForcingConditioningSchema(PydanticBaseModel):
     dataset: str
+    "Dataset whose forcing variables condition the processor; its encoder is a PatchGatherMapper."
     variables: list[str]
-    width: PositiveInt = 64
-    invariant_variables: list[str] | None = None
-    "If set, concatenate input-time forcings with target-time non-invariant forcings."
+    "Forcing variables to read at the target time."
+    width: PositiveInt = Field(default=64)
+    "Width of the condition, the condition_shape of the processor's layer norms. Default to 64."
+    invariant_variables: list[str] | None = Field(default=None)
+    "If set, read all variables at the input time, and those not listed here also at the target time. Default to None."
 
 
 class BaseModelSchema(PydanticBaseModel):
@@ -265,8 +269,8 @@ class BaseModelSchema(PydanticBaseModel):
         discriminator="target_",
     )
     "Model processor schema."
-    patch_forcing_conditioning: PatchForcingConditioningSchema | None = None
-    "Optional target-time forcing projection on the patch-token mesh."
+    patch_forcing_conditioning: PatchForcingConditioningSchema | None = Field(default=None)
+    "Condition the processor on the forcings of each token's patch. Default to None."
     encoders: dict[str, EncodersSchema]
     "Model encoders schemas."
     decoders: dict[str, DecodersSchema]
