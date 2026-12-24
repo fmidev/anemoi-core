@@ -7,17 +7,23 @@
 # granted to it by virtue of its status as an intergovernmental organisation
 # nor does it submit to any jurisdiction.
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 import torch.distributed as dist
 from torch import Tensor
 from torch.distributed.distributed_c10d import ProcessGroup
+from torch_geometric.typing import PairTensor
 
 from anemoi.models.distributed.balanced_partition import get_partition_range
-from anemoi.models.distributed.graph import shard_tensor
-from anemoi.models.distributed.khop_edges import GraphPartition
-from anemoi.models.distributed.shapes import GraphShardInfo, ShardSizes
+from anemoi.models.distributed.graph import ensure_sharded, halo_exchange, shard_tensor
+from anemoi.models.distributed.khop_edges import (
+    ANEMOI_DEBUG_SHARDING,
+    GraphPartition,
+    build_graph_partition_from_shard_info,
+)
+from anemoi.models.distributed.shapes import BipartiteGraphShardInfo, GraphShardInfo, ShardSizes
+from anemoi.models.distributed.utils import model_is_distributed
 
 
 @dataclass(frozen=True)
@@ -237,3 +243,49 @@ def build_halo_info(
         recv_counts=tuple(nodes.size(0) for nodes in recv_nodes_by_rank),
         edge_index_local=edge_index_local,
     )
+
+
+def shard_graph_with_halo(
+    x: PairTensor,
+    edge_attr: Tensor,
+    edge_index: Tensor,
+    shard_info: BipartiteGraphShardInfo,
+    model_comm_group: ProcessGroup | None = None,
+) -> tuple[PairTensor, Tensor, Tensor, BipartiteGraphShardInfo]:
+    """Shard a bipartite graph to the local rank, fetching only the source nodes that its edges read.
+
+    :func:`~anemoi.models.distributed.khop_edges.shard_graph_to_local` gathers all the source nodes on
+    every rank instead. The halo is smaller where an edge connects nodes that are close to each other.
+
+    Parameters
+    ----------
+    x : PairTensor
+        Node features (src, dst).
+    edge_attr : Tensor
+        Edge attributes.
+    edge_index : Tensor
+        Edge indices with global node IDs (assumed dst-sorted).
+    shard_info : BipartiteGraphShardInfo
+        Current shard metadata.
+    model_comm_group : ProcessGroup, optional
+        Model communication group.
+
+    Returns
+    -------
+    tuple[PairTensor, Tensor, Tensor, BipartiteGraphShardInfo]
+        Local (x_src with its halo, x_dst), edge_attr, relabelled edge_index, updated shard_info.
+    """
+    if not model_is_distributed(model_comm_group):
+        return x, edge_attr, edge_index, shard_info
+
+    x_src, shard_sizes_src = ensure_sharded(x[0], 0, shard_info.src_nodes, model_comm_group)
+    x_dst, shard_sizes_dst = ensure_sharded(x[1], 0, shard_info.dst_nodes, model_comm_group)
+    shard_info = replace(shard_info, src_nodes=shard_sizes_src, dst_nodes=shard_sizes_dst)
+    partition = build_graph_partition_from_shard_info(edge_index, (x_src, x_dst), shard_info, model_comm_group)
+    halo_info = build_halo_info(partition, edge_index, model_comm_group, shard_info.edges, debug=ANEMOI_DEBUG_SHARDING)
+    if not shard_info.edges_are_sharded():
+        edge_attr = shard_tensor(edge_attr, 0, partition.edge_splits, model_comm_group)
+    shard_info = replace(shard_info, edges=partition.edge_splits)
+
+    x_src = halo_exchange(x_src, halo_info, model_comm_group)
+    return (x_src, x_dst), edge_attr, halo_info.edge_index_local, shard_info

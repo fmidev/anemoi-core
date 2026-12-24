@@ -27,12 +27,14 @@ from .bounding import BoundingSchema
 from .decoder import (
     GNNDecoderSchema,  # noqa: TC001
     GraphTransformerDecoderSchema,  # noqa: TC001
+    PatchScatterMapperSchema,  # noqa: TC001
     PointWiseBackwardMapperSchema,  # noqa: TC001
     TransformerDecoderSchema,  # noqa: TC001
 )
 from .encoder import (
     GNNEncoderSchema,  # noqa: TC001
     GraphTransformerEncoderSchema,  # noqa: TC001
+    PatchGatherMapperSchema,  # noqa: TC001
     PointWiseForwardMapperSchema,  # noqa: TC001
     TransformerEncoderSchema,  # noqa: TC001
 )
@@ -177,6 +179,7 @@ class EncodersSchema(BaseModel):
         GraphTransformerEncoderSchema,
         TransformerEncoderSchema,
         PointWiseForwardMapperSchema,
+        PatchGatherMapperSchema,
     ] = Field(
         ...,
         discriminator="target_",
@@ -220,6 +223,7 @@ class DecodersSchema(BaseModel):
         GraphTransformerDecoderSchema,
         TransformerDecoderSchema,
         PointWiseBackwardMapperSchema,
+        PatchScatterMapperSchema,
     ] = Field(
         ...,
         discriminator="target_",

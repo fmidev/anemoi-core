@@ -9,7 +9,7 @@
 
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import ConfigDict, Field, NonNegativeFloat, NonNegativeInt, PositiveFloat, model_validator
+from pydantic import ConfigDict, Field, NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, model_validator
 
 from anemoi.utils.schemas import BaseModel
 
@@ -140,3 +140,20 @@ class PointWiseBackwardMapperSchema(PointWiseMapperComponent):
     "Layer that maps hidden channels to output variables. Default to LinearDataExtractor."
     data_extractor_precision: ComputePrecision = Field(default="autocast")
     "Precision the data extractor runs in. 'autocast' follows the training precision; a dtype name runs it in that dtype with autocast switched off. Default to 'autocast'."
+
+
+class PatchScatterMapperSchema(PointWiseMapperComponent):
+    target_: Literal["anemoi.models.layers.mapper.PatchScatterMapper"] = Field(..., alias="_target_")
+    "Patch decoder object from anemoi.models.layers.mapper."
+    num_channels: NonNegativeInt = Field(example=512)
+    "Width of the tokens."
+    num_slots: Literal[7, 19] = Field(example=19)
+    "Number of slots per token: 7 for tokens one refinement level above the data grid, 19 for two."
+    num_chunks: PositiveInt = Field(default=1)
+    "Number of chunks to divide the layer into. Default to 1."
+    sub_graph_edge_attributes: list[str] = Field(default_factory=lambda: ["patch_geometry"])
+    "Edge attributes to consider in the model component features."
+    zero_init: bool = Field(default=False)
+    "Initialise the weights of the readout with zeros. Default to False."
+    readout_scale: Optional[list[PositiveFloat]] = Field(default=None)
+    "Multiplier of each output channel, applied before the residual connection. Default to None."

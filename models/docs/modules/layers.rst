@@ -38,6 +38,47 @@ This environment variable controls the number of chunks used in the
    :no-undoc-members:
    :show-inheritance:
 
+Patch mappers
+=============
+
+``PatchGatherMapper`` and ``PatchScatterMapper`` are an encoder and a
+decoder for a data grid that is a refined icosahedron, with the same
+icosahedron one or two levels coarser as hidden nodes (the tokens). They
+read the edges of ``anemoi.graphs.edges.PatchSlotEdges``, which must
+connect the data to the hidden nodes and, with ``reverse: true``, the
+hidden to the data nodes. The encoder has separate weights for every
+point of a token's patch, and the decoder averages the values of the
+points that lie in the patches of two tokens:
+
+.. code:: yaml
+
+   encoders:
+     "0":
+       source_datasets: [data]
+       dataset_fusing_strategy: none
+       mapper:
+         _target_: anemoi.models.layers.mapper.PatchGatherMapper
+         num_channels: ${model.num_channels}
+         num_slots: 19 # 7 if the tokens are one level coarser than the data
+         sub_graph_edge_attributes: [patch_geometry]
+         cpu_offload: false
+         layer_kernels: ${model.layer_kernels}
+
+   decoders:
+     "0":
+       target_datasets: [data]
+       target_node_features: [encoded_data]
+       mapper:
+         _target_: anemoi.models.layers.mapper.PatchScatterMapper
+         num_channels: ${model.num_channels}
+         num_slots: 19
+         sub_graph_edge_attributes: [patch_geometry]
+         cpu_offload: false
+         layer_kernels: ${model.layer_kernels}
+
+Both ignore the features of their destination nodes, so
+``target_node_features`` has no effect on the decoder.
+
 ************
  Processors
 ************
