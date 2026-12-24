@@ -111,6 +111,8 @@ class AnemoiTransportModelEncProcDec(AnemoiModelEncProcDec):
     ) -> None:
 
         model_config = DotDict(model_config)
+        if model_config.get("patch_forcing_conditioning") is not None:
+            raise ValueError("Patch forcing conditioning is not supported for transport models.")
 
         transport_params = model_config.model.transport
         self.noise_conditioning = NoiseConditioningSettings.from_config(transport_params)

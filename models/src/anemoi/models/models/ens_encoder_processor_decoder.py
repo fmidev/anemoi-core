@@ -79,6 +79,9 @@ class AnemoiEnsModelEncProcDec(AnemoiModelEncProcDec):
         static_graph: HeteroData,
         dynamic_graph_config: DotDict,
     ) -> None:
+        if model_config.get("patch_forcing_conditioning") is not None:
+            raise ValueError("Patch forcing conditioning is not supported for ensemble models.")
+
         super()._build_networks(model_config, static_graph, dynamic_graph_config)
 
         self.noise_injector = instantiate(
