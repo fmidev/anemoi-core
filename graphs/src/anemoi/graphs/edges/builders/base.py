@@ -77,6 +77,10 @@ class BaseEdgeConnectionBuilder(ABC):
         edge_type = type(self).__name__
 
         if "edge_index" in graph[self.name]:
+            if graph[self.name].edge_type == "PatchSlotEdges":
+                raise ValueError(
+                    f"{edge_type} cannot add edges to those of PatchSlotEdges, which must be the only edge builder."
+                )
             # Expand current edge indices
             graph[self.name].edge_index = concat_edges(graph[self.name].edge_index, edge_index)
             if edge_type not in graph[self.name].edge_type:

@@ -20,6 +20,7 @@ from .builders.euclidean.knn import KNNEdges, MutualKNNEdges, ReversedKNNEdges
 from .builders.healpix import HEALPixMultiScaleEdges
 from .builders.icon import ICONTopologicalDecoderEdges, ICONTopologicalEncoderEdges, ICONTopologicalProcessorEdges
 from .builders.multi_scale import MultiScaleEdges
+from .builders.patch_slots import PatchSlotEdges
 
 LOGGER = logging.getLogger(__name__)
 
@@ -30,6 +31,7 @@ __all__ = [
     "SphericalDelaunayEdges",
     "HEALPixMultiScaleEdges",
     "MultiScaleEdges",
+    "PatchSlotEdges",
     "ReversedCutOffEdges",
     "ReversedKNNEdges",
     "ICONTopologicalProcessorEdges",

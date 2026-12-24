@@ -128,6 +128,15 @@ class DelaunayEdgeSchema(BaseModel):
     "Mask to apply to target nodes of the edges. Default to None."
 
 
+class PatchSlotEdgeSchema(BaseModel):
+    target_: Literal["anemoi.graphs.edges.PatchSlotEdges"] = Field(..., alias="_target_")
+    "Labelled patch edges implementation from anemoi.graphs.edges."
+    token_resolution: PositiveInt = Field(examples=[6])
+    "Refinement level of the token mesh; the data grid is the same mesh refined once or twice more."
+    reverse: bool = Field(default=False)
+    "Connect tokens to data points instead of data points to tokens. Default to False."
+
+
 class EdgeAttributeSchema(BaseModel):
     target_: Literal["anemoi.graphs.edges.attributes.EdgeLength", "anemoi.graphs.edges.attributes.EdgeDirection"] = (
         Field("anemoi.graphs.edges.attributes.EdgeLength", alias="_target_")
@@ -144,6 +153,7 @@ EdgeBuilderSchemas = Annotated[
     | MultiScaleEdgeSchema
     | HEALPixMultiScaleEdgesSchema
     | ICONTopologicalEdgeSchema
-    | DelaunayEdgeSchema,
+    | DelaunayEdgeSchema
+    | PatchSlotEdgeSchema,
     Field(discriminator="target_"),
 ]
