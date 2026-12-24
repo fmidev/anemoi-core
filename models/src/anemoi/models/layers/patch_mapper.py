@@ -142,13 +142,14 @@ class PatchGatherMapper(BaseMapper):
         **kwargs,
     ) -> PairTensor:
         refuse_dropout_when_sharded(self, model_comm_group)
+        x_src, x_dst = x
+        keep_channels = getattr(self, "keep_channels", None)
+        inputs = x_src if keep_channels is None else x_src[:, keep_channels]
         src, n, edge_attr, edge_index, shard_info = shard_patch_graph(
-            x, edge_attr, edge_index, shard_info, model_comm_group, edges_are_dst_sorted
+            (inputs, x_dst), edge_attr, edge_index, shard_info, model_comm_group, edges_are_dst_sorted
         )
         slots = edge_attr[:, 0].long()
-        keep_channels = getattr(self, "keep_channels", None)
-        inputs = src if keep_channels is None else src[:, keep_channels]
-        values = gather_slots(inputs, edge_index, slots, n, self.num_slots)
+        values = gather_slots(src, edge_index, slots, n, self.num_slots)
         rows = edge_index[1].long() * self.num_slots + slots
         geometry = src.new_zeros(n * self.num_slots, 3)
         geometry[rows] = torch.cat((edge_attr[:, 1:3], torch.ones_like(edge_attr[:, :1])), dim=1)
@@ -158,7 +159,7 @@ class PatchGatherMapper(BaseMapper):
         x_dst = self.projection(torch.cat((values.flatten(1), geometry.reshape(n, -1), beta), dim=1))
         if not keep_x_dst_sharded:
             x_dst = gather_tensor(x_dst, 0, shard_info.dst_nodes, model_comm_group)
-        return x[0], x_dst
+        return x_src, x_dst
 
 
 class PatchScatterMapper(BaseMapper):
@@ -207,8 +208,7 @@ class PatchScatterMapper(BaseMapper):
         result = scatter_slots(patches, edge_index, edge_attr[:, 0].long(), num_dst)
         scale = getattr(self, "readout_scale", None)
         if scale is not None:
-            dtype = torch.promote_types(result.dtype, torch.float32)
-            result = result.to(dtype) * scale.to(dtype)
+            result = result.float() * scale.float()
         if not keep_x_dst_sharded:
             result = gather_tensor(result, 0, shard_info.dst_nodes, model_comm_group)
         return result

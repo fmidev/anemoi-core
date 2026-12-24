@@ -572,7 +572,11 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             positions = [inputs.name_to_index[name] for name in self.forcing_patch_variables]
             values = torch.cat((inputs.values[..., positions], values), dim=-1)
         values = values.reshape(-1, values.shape[-1])
-        edge_attr, edge_index, edge_shard_sizes = self.encoder_graph_provider[self.forcing_patch_dataset].get_edges(
+        # The datasets of a 'concat_channels' encoder share the edges of the first one.
+        dataset = self.forcing_patch_dataset
+        if self._concat_channels_follower(dataset):
+            dataset = self.encoder2datasets[self.dataset2encoder[dataset]][0]
+        edge_attr, edge_index, edge_shard_sizes = self.encoder_graph_provider[dataset].get_edges(
             batch_size=batch_size, model_comm_group=model_comm_group
         )
         shard_info = BipartiteGraphShardInfo(

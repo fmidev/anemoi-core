@@ -34,8 +34,9 @@ LAYOUT = TensorLayout(batch=0, time=1, ensemble=2, grid=3, variables=4)
 VARIABLES = {
     "data": ["a", "b", "q", "c", "f", "s", "d"],  # "f" varies in time, "s" is invariant, "d" is a diagnostic
     "templates": ["a", "b"],
+    "extra": ["e", "f", "s"],  # on the grid of "data"
 }
-FORCINGS = {"data": ["f", "s"], "templates": []}
+FORCINGS = {"data": ["f", "s"], "templates": [], "extra": ["f", "s"]}
 MASKED = "b"  # its targets are missing at some points
 
 CASES = {
@@ -43,6 +44,8 @@ CASES = {
     "7 slots, 2 hops, all options": dict(num_slots=7, hops=2, options=True),
     "19 slots, 1 hop, all options": dict(num_slots=19, hops=1, options=True),
     "19 slots, 2 hops": dict(num_slots=19, hops=2, options=False),
+    # One encoder reads two datasets on the same edges, and the second one conditions the processor.
+    "7 slots, 1 hop, concat_channels": dict(num_slots=7, hops=1, options=True, concat_channels=True),
     # The same model with Anemoi's own mappers on the same edges.
     "graph transformer mappers": dict(num_slots=19, hops=1, options=False, upstream_mappers=True),
 }
@@ -70,10 +73,14 @@ def build_patch_graph(num_slots: int, hops: int) -> HeteroData:
     graph["templates"].x = torch.as_tensor(cartesian_to_latlon_rad(points), dtype=torch.float32)
     graph["templates", "to", "hidden"].edge_index = torch.stack((torch.arange(len(points)), data2hidden.edge_index[1]))
     graph["templates", "to", "hidden"].patch_geometry = data2hidden.patch_geometry
+
+    graph["extra"].x = graph["data"].x
+    graph["extra", "to", "hidden"].edge_index = data2hidden.edge_index
+    graph["extra", "to", "hidden"].patch_geometry = data2hidden.patch_geometry
     return graph.to("cpu")
 
 
-def _model_config(num_slots: int, options: bool, upstream_mappers: bool) -> DictConfig:
+def _model_config(num_slots: int, options: bool, upstream_mappers: bool, concat_channels: bool) -> DictConfig:
     channels = 16
     kernels = {
         "LayerNorm": {"_target_": "torch.nn.LayerNorm", "normalized_shape": channels},
@@ -142,7 +149,7 @@ def _model_config(num_slots: int, options: bool, upstream_mappers: bool) -> Dict
         },
         "residual": {"datasets": {"data": {"_target_": "anemoi.models.layers.residual.SkipConnection", "step": -1}}},
         # The patch gather does not read the hidden node features.
-        "node_trainable_parameters": {"data": 2, "templates": 0, "hidden": 2 if upstream_mappers else 0},
+        "node_trainable_parameters": {"data": 2, "templates": 0, "extra": 0, "hidden": 2 if upstream_mappers else 0},
         "bounding": {"datasets": {"data": []}},
     }
     if options:
@@ -171,6 +178,10 @@ def _model_config(num_slots: int, options: bool, upstream_mappers: bool) -> Dict
                 **bounding,
             },
         ]
+    if concat_channels:
+        del config["encoders"]["templates"]
+        config["encoders"]["0"].update(source_datasets=["data", "extra"], dataset_fusing_strategy="concat_channels")
+        config["patch_forcing_conditioning"]["dataset"] = "extra"
     return OmegaConf.create(config)
 
 
@@ -180,14 +191,19 @@ def _statistics(name: str) -> dict[str, np.ndarray]:
 
 
 def build_patch_model(
-    num_slots: int, hops: int, options: bool, upstream_mappers: bool = False, dtype: torch.dtype = torch.float64
+    num_slots: int,
+    hops: int,
+    options: bool,
+    upstream_mappers: bool = False,
+    concat_channels: bool = False,
+    dtype: torch.dtype = torch.float64,
 ) -> torch.nn.Module:
     """A deterministic encoder-processor-decoder model with random weights that do not depend on ``dtype``."""
-    datasets = ["data", "templates"] if options else ["data"]
+    datasets = ["data", "extra"] if concat_channels else ["data", "templates"] if options else ["data"]
     graph = build_patch_graph(num_slots, hops)
     torch.manual_seed(1)
     model = AnemoiModelEncProcDec(
-        model_config=_model_config(num_slots, options, upstream_mappers),
+        model_config=_model_config(num_slots, options, upstream_mappers, concat_channels),
         static_graph_data=graph,
         dynamic_graph_config=DotDict({"nodes": {}, "edges": {}}),
         data_indices={
@@ -230,6 +246,6 @@ def synthetic_batch(model: torch.nn.Module, batch_size: int, dtype: torch.dtype,
     target.values[..., ::5, target.name_to_index[MASKED]] = torch.nan
     return {
         "x": Batch({name: source(name, [v for v in VARIABLES[name] if v != "d"]) for name in model.test_coordinates}),
-        "target_forcing": Batch({"data": source("data", ["f", "s"])}),
+        "target_forcing": Batch({name: source(name, ["f", "s"]) for name in model.test_coordinates if FORCINGS[name]}),
         "target": Batch({"data": target}),
     }
