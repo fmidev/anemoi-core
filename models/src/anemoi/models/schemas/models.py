@@ -230,6 +230,17 @@ class DecodersSchema(BaseModel):
     )
 
 
+class PatchForcingConditioningSchema(BaseModel):
+    dataset: str
+    "Dataset whose forcing variables condition the processor; its encoder is a PatchGatherMapper."
+    variables: list[str] = Field(min_length=1)
+    "Forcing variables to read at the target time."
+    width: PositiveInt = Field(default=64)
+    "Width of the condition, the condition_shape of the processor's layer norms. Default to 64."
+    invariant_variables: list[str] | None = Field(default=None)
+    "If set, read all variables at the input time, and those not listed here also at the target time. Default to None."
+
+
 class BaseModelSchema(PydanticBaseModel):
     keep_batch_sharded: bool = Field(default=True)
     "Keep the input batch and the output of the model sharded"
@@ -258,6 +269,8 @@ class BaseModelSchema(PydanticBaseModel):
         discriminator="target_",
     )
     "Model processor schema."
+    patch_forcing_conditioning: PatchForcingConditioningSchema | None = Field(default=None)
+    "Condition the processor on the forcings of each token's patch. Default to None."
     encoders: dict[str, EncodersSchema]
     "Model encoders schemas."
     decoders: dict[str, DecodersSchema]

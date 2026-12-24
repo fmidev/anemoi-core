@@ -37,6 +37,9 @@ class AnemoiModelEncProcDecHierarchical(AnemoiModelEncProcDec):
 
     def _build_networks(self, model_config: DotDict, static_graph: HeteroData, dynamic_graph_config: DotDict) -> None:
         """Builds the model components."""
+        if model_config.get("patch_forcing_conditioning") is not None:
+            raise ValueError("Patch forcing conditioning is not supported for hierarchical models.")
+
         hidden_names = self.hidden_names
 
         # Encoders: data -> first hidden level

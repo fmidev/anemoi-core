@@ -32,8 +32,9 @@ TOKEN_RESOLUTION = 2  # 162 tokens
 LAYOUT = TensorLayout(batch=0, time=1, ensemble=2, grid=3, variables=4)
 VARIABLES = {
     "data": ["a", "b", "q", "c", "f", "s", "d"],  # "f" varies in time, "s" is invariant, "d" is a diagnostic
+    "extra": ["e", "f", "s"],  # on the grid of "data"
 }
-FORCINGS = {"data": ["f", "s"]}
+FORCINGS = {"data": ["f", "s"], "extra": ["f", "s"]}
 MASKED = "b"  # its targets are missing at some points
 
 CASES = {
@@ -41,6 +42,8 @@ CASES = {
     "7 slots, 2 hops, all options": dict(num_slots=7, hops=2, options=True),
     "19 slots, 1 hop, all options": dict(num_slots=19, hops=1, options=True),
     "19 slots, 2 hops": dict(num_slots=19, hops=2, options=False),
+    # One encoder reads two datasets on the same edges, and the second one conditions the processor.
+    "7 slots, 1 hop, concat_channels": dict(num_slots=7, hops=1, options=True, concat_channels=True),
     # The same model with Anemoi's own mappers on the same edges.
     "graph transformer mappers": dict(num_slots=19, hops=1, options=False, upstream_mappers=True),
 }
@@ -58,10 +61,15 @@ def build_patch_graph(num_slots: int, hops: int) -> HeteroData:
     hidden2hidden = graph["hidden", "to", "hidden"]
     source, target = latlon_rad_to_cartesian(graph["hidden"].x)[hidden2hidden.edge_index]
     hidden2hidden.edge_dirs = target - source
+
+    data2hidden = graph["data", "to", "hidden"]
+    graph["extra"].x = graph["data"].x
+    graph["extra", "to", "hidden"].edge_index = data2hidden.edge_index
+    graph["extra", "to", "hidden"].patch_geometry = data2hidden.patch_geometry
     return graph.to("cpu")
 
 
-def _model_config(num_slots: int, options: bool, upstream_mappers: bool) -> DictConfig:
+def _model_config(num_slots: int, options: bool, upstream_mappers: bool, concat_channels: bool) -> DictConfig:
     channels = 16
     kernels = {
         "LayerNorm": {"_target_": "torch.nn.LayerNorm", "normalized_shape": channels},
@@ -94,6 +102,15 @@ def _model_config(num_slots: int, options: bool, upstream_mappers: bool) -> Dict
             **extra,
         }
 
+    processor_kernels = dict(kernels)
+    if options:
+        processor_kernels["LayerNorm"] = {
+            "_target_": "anemoi.models.layers.normalization.ConditionalLayerNorm",
+            "normalized_shape": channels,
+            "condition_shape": 8,
+            "zero_init": False,
+            "autocast": False,
+        }
     config = {
         "model": {"hidden_nodes_name": "hidden", "latent_skip": False},
         "processor": {
@@ -102,6 +119,7 @@ def _model_config(num_slots: int, options: bool, upstream_mappers: bool) -> Dict
             "sub_graph_edge_attributes": ["edge_dirs"],
             "num_layers": 2,
             **block,
+            "layer_kernels": processor_kernels,
         },
         "latent_aggregator": {"_target_": "anemoi.models.layers.aggregator.SumAggregator"},
         "encoders": {
@@ -120,10 +138,16 @@ def _model_config(num_slots: int, options: bool, upstream_mappers: bool) -> Dict
         },
         "residual": {"datasets": {"data": {"_target_": "anemoi.models.layers.residual.SkipConnection", "step": -1}}},
         # The patch gather does not read the hidden node features.
-        "node_trainable_parameters": {"data": 2, "hidden": 2 if upstream_mappers else 0},
+        "node_trainable_parameters": {"data": 2, "extra": 0, "hidden": 2 if upstream_mappers else 0},
         "bounding": {"datasets": {"data": []}},
     }
     if options:
+        config["patch_forcing_conditioning"] = {
+            "dataset": "data",
+            "variables": ["f", "s"],
+            "width": 8,
+            "invariant_variables": ["s"],
+        }
         bounding = {"normalizer": ["mean-std"], "min_val": [0.0]}
         config["bounding"]["datasets"]["data"] = [
             {
@@ -138,6 +162,9 @@ def _model_config(num_slots: int, options: bool, upstream_mappers: bool) -> Dict
                 **bounding,
             },
         ]
+    if concat_channels:
+        config["encoders"]["0"].update(source_datasets=["data", "extra"], dataset_fusing_strategy="concat_channels")
+        config["patch_forcing_conditioning"]["dataset"] = "extra"
     return OmegaConf.create(config)
 
 
@@ -151,13 +178,14 @@ def build_patch_model(
     hops: int,
     options: bool,
     upstream_mappers: bool = False,
+    concat_channels: bool = False,
     dtype: torch.dtype = torch.float64,
     mapper_settings: dict | None = None,
 ) -> torch.nn.Module:
     """A deterministic encoder-processor-decoder model with random weights that do not depend on ``dtype``."""
-    datasets = ["data"]
+    datasets = ["data", "extra"] if concat_channels else ["data"]
     graph = build_patch_graph(num_slots, hops)
-    config = _model_config(num_slots, options, upstream_mappers)
+    config = _model_config(num_slots, options, upstream_mappers, concat_channels)
     for component in (*config.encoders.values(), *config.decoders.values()):
         component.mapper.update(mapper_settings or {})
     torch.manual_seed(1)

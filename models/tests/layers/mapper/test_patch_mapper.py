@@ -9,14 +9,20 @@
 
 import pytest
 import torch
+from pydantic import ValidationError
 from torch import nn
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import OffloadWrapper
 
 from anemoi.models.distributed.shapes import BipartiteGraphShardInfo
 from anemoi.models.layers.mapper import PatchGatherMapper, PatchScatterMapper
 from anemoi.models.layers.utils import load_layer_kernels
+from anemoi.models.models import AnemoiModelEncProcDec
+from anemoi.models.models.ens_encoder_processor_decoder import AnemoiEnsModelEncProcDec
+from anemoi.models.models.hierarchical import AnemoiModelEncProcDecHierarchical
+from anemoi.models.models.transport_encoder_processor_decoder import AnemoiTransportModelEncProcDec
 from anemoi.models.schemas.decoder import PatchScatterMapperSchema
 from anemoi.models.schemas.encoder import PatchGatherMapperSchema
+from anemoi.models.schemas.models import PatchForcingConditioningSchema
 from tests.distributed import patch_model
 
 NUM_SLOTS = 7
@@ -131,3 +137,79 @@ def test_schema_takes_the_settings(schema):
     settings = dict(cpu_offload=False, gradient_checkpointing=False, num_chunks=4, num_channels=8, num_slots=7)
     config = schema(_target_=target, **settings)
     assert (config.num_chunks, config.gradient_checkpointing) == (4, False)
+
+
+@pytest.mark.parametrize(
+    ("model_cls", "name"),
+    [
+        (AnemoiEnsModelEncProcDec, "ensemble"),
+        (AnemoiTransportModelEncProcDec, "transport"),
+        (AnemoiModelEncProcDecHierarchical, "hierarchical"),
+    ],
+)
+def test_forcing_conditioning_is_refused(monkeypatch, model_cls, name):
+    """Only the deterministic model conditions its processor on the forcings."""
+    monkeypatch.setattr(patch_model, "AnemoiModelEncProcDec", model_cls)
+    monkeypatch.setattr(model_cls, "_assert_hidden_nodes_name", lambda self: None)
+    model_config = patch_model._model_config
+
+    def ensemble_config(*args):
+        config = model_config(*args)
+        config.condition_on_residual = False
+        config.noise_injector = {"_target_": "anemoi.models.layers.ensemble.NoOpNoiseInjector"}
+        return config
+
+    monkeypatch.setattr(patch_model, "_model_config", ensemble_config)
+    with pytest.raises(ValueError, match=f"conditioning is not supported for {name} models"):
+        patch_model.build_patch_model(NUM_SLOTS, 1, options=True)
+
+
+def test_forcing_conditioning_refuses_repeated_variables(monkeypatch):
+    model_config = patch_model._model_config
+
+    def repeated(*args):
+        config = model_config(*args)
+        config.patch_forcing_conditioning.variables = ["f", "f", "s"]
+        return config
+
+    monkeypatch.setattr(patch_model, "_model_config", repeated)
+    with pytest.raises(ValueError, match="distinct"):
+        patch_model.build_patch_model(NUM_SLOTS, 1, options=True)
+
+
+@pytest.mark.parametrize("settings", [{"variables": []}, {"variables": ["f"], "invariant": ["f"]}])
+def test_forcing_conditioning_schema_refuses(settings):
+    with pytest.raises(ValidationError):
+        PatchForcingConditioningSchema(dataset="data", **settings)
+
+
+@pytest.mark.parametrize("invariant", [None, ["f", "s"]])
+def test_forcing_conditioning_reads_only_the_times_it_needs(monkeypatch, invariant):
+    """Without input variables the input may have two steps; if all are invariant no target forcings are needed."""
+    model_config = patch_model._model_config
+
+    def config_with_invariants(*args):
+        config = model_config(*args)
+        config.patch_forcing_conditioning.invariant_variables = invariant
+        return config
+
+    monkeypatch.setattr(patch_model, "_model_config", config_with_invariants)
+    model = patch_model.build_patch_model(NUM_SLOTS, 1, options=True)
+    batches = patch_model.synthetic_batch(model, 1, torch.float64)
+    x, target_forcings = dict(batches["x"].items()), dict(batches["target_forcing"].items())
+    latent = torch.zeros(162, 16, dtype=torch.float64)  # one row per token
+
+    def condition(x, target_forcings):
+        return model._patch_forcing_condition(x, target_forcings, latent, batch_size=1, shard_sizes_hidden=None)
+
+    expected = condition(x, target_forcings)
+    if invariant is None:
+        x["data"] = x["data"].clone(values=x["data"].values.repeat(1, 2, 1, 1, 1))
+    else:
+        target_forcings = {}
+    assert torch.equal(condition(x, target_forcings), expected)
+
+
+def test_forcing_conditioning_is_built():
+    assert AnemoiModelEncProcDec is patch_model.AnemoiModelEncProcDec
+    assert hasattr(patch_model.build_patch_model(NUM_SLOTS, 1, options=True), "forcing_patch_projection")

@@ -26,6 +26,27 @@ This base model also encodes and decodes multiple datasets; see
 :ref:`usage-multi-dataset` for the ``encoders``/``decoders``,
 ``latent_aggregator`` and decoder ``target_node_features`` options.
 
+Conditioning on the forcings of each patch
+==========================================
+
+With a ``PatchGatherMapper`` encoder, the forcing variables of all the
+points of a token's patch can condition the processor, whose layer norms
+must then be ``ConditionalLayerNorm`` with ``condition_shape`` equal to
+``width``:
+
+.. code:: yaml
+
+   patch_forcing_conditioning:
+     dataset: data
+     variables: [insolation, lsm]
+     width: 64
+     invariant_variables: [lsm]
+
+The variables are read at the target time. If ``invariant_variables`` is
+given, all variables are read at the input time, and those that are not
+invariant also at the target time. The ensemble, transport and
+hierarchical models do not support this option.
+
 Reproducing the ``AnemoiModelAutoEncoder`` (deprecated)
 ========================================================
 
