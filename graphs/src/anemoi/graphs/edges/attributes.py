@@ -13,6 +13,7 @@ import math
 from abc import ABC, abstractmethod
 from typing import Literal
 
+import numpy as np
 import torch
 from torch_geometric.data.storage import NodeStorage
 from torch_geometric.nn.conv import MessagePassing
@@ -348,6 +349,75 @@ class Azimuth(BasePositionalBuilder):
     def _compute_edge_attribute(self, x_i: torch.Tensor, x_j: torch.Tensor) -> torch.Tensor:
         east, north = bearing_components(x_i, x_j, self._idx_lat, self._idx_lon)
         return torch.atan2(east, north)
+
+
+class PatchSlot(BasePositionalBuilder):
+    """Number the points of each token's patch, for the patch mappers of anemoi-models.
+
+    The points are a refined icosahedron and the tokens, the smaller node set, the same icosahedron one or
+    two levels coarser. The edges, in either direction, connect every token to the 7 or 19 points of its
+    patch, for example with `CutOffEdges` and `ReversedCutOffEdges`: the token itself, its ring of
+    neighbours and, two levels finer, the second ring.
+
+    Slot 0 is the token, and slots 1 to 6 are the first ring, counter-clockwise from the point nearest to
+    north (the western one of two that are equally near). In the second ring, slots 13 to 18 lie behind
+    slots 1 to 6, and slots 7 to 12 follow these counter-clockwise. The last slot of each six is absent at
+    the 12 pentagons.
+
+    Attributes
+    ----------
+    name : str
+        Edge attribute name.
+    """
+
+    name: str = "patch_slot"
+
+    def __init__(self, name: str | None = None) -> None:
+        super().__init__(name=name)
+
+    def _compute_edge_attribute(self, x_i: torch.Tensor, x_j: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError("The slot of a point depends on the other points of the patch.")
+
+    def forward(self, x: tuple[NodeStorage, NodeStorage], edge_index: Adj) -> torch.Tensor:
+        """Compute the slot of each edge, shape (num_edges, 1)."""
+        coords = [nodes[self.node_attr_name].cpu().double() for nodes in x]
+        side = int(len(coords[1]) < len(coords[0]))  # row of the tokens in edge_index
+        token, point = edge_index[side].cpu(), edge_index[1 - side].cpu()
+        x_token, x_point = coords[side][token], coords[1 - side][point]
+        east, north = bearing_components(x_token, x_point, self._idx_lat, self._idx_lon)
+        angle = torch.atan2(-east, north).numpy()  # counter-clockwise from north
+        distance = haversine_distance(x_token, x_point).numpy()
+        token = token.numpy()
+
+        size = np.bincount(token, minlength=len(coords[side]))
+        num_slots = size.max()
+        absent = num_slots // 6  # at a pentagon
+        if (
+            num_slots not in (7, 19)
+            or np.sum(size == num_slots - absent) != 12
+            or np.sum(size == num_slots) != len(size) - 12
+        ):
+            raise ValueError("The edges do not connect every token to the 7 or 19 points of its patch.")
+        start = np.cumsum(size) - size
+
+        def rank(*keys: np.ndarray) -> np.ndarray:
+            """Position of each edge among those of its token, sorted by the last key first."""
+            order = np.lexsort((*keys, token))
+            position = np.empty_like(order)
+            position[order] = np.arange(len(order)) - start[token[order]]
+            return position
+
+        num_neighbours = ((size - 1) // absent)[token]
+        nearest = rank(distance)
+        ring = (nearest > 0).astype(int) + (nearest > num_neighbours)
+        first = rank(np.abs(angle - 1e-3), ring != 1) == 0  # the shift decides ties
+        angle_first = np.empty(len(size))
+        angle_first[token[first]] = angle[first]
+        # The points of a ring are at least 30 degrees apart, so 0.1 keeps round-off from moving slot 1 to the end.
+        slot = rank((angle - angle_first[token] + 0.1) % (2 * np.pi), ring)
+        behind, half = 1 - (slot - num_neighbours - 1) % 2, (slot - num_neighbours - 1) // 2
+        slot = np.where(ring == 2, 7 + half + 6 * behind, slot)
+        return torch.as_tensor(slot, dtype=torch.float32, device=self.device).unsqueeze(-1)
 
 
 class BaseBooleanEdgeAttributeBuilder(BaseEdgeAttributeBuilder, ABC):

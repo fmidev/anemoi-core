@@ -94,6 +94,11 @@ class GaussianDistanceWeightsSchema(BaseModel):
     "Normalisation method applied to the edge attribute."
 
 
+class PatchSlotSchema(BaseModel):
+    target_: Literal["anemoi.graphs.edges.attributes.PatchSlot"] = Field(..., alias="_target_")
+    "Slot of each point in the patch of its token"
+
+
 EdgeAttributeSchema = (
     BaseEdgeAttributeSchema
     | EdgeAttributeFromNodeSchema
@@ -102,4 +107,5 @@ EdgeAttributeSchema = (
     | RadialBasisFeaturesSchema
     | TimedeltasSchema
     | GaussianDistanceWeightsSchema
+    | PatchSlotSchema
 )

@@ -17,6 +17,7 @@ from pydantic import TypeAdapter, ValidationError
 from torch_geometric.data import HeteroData
 
 from anemoi.graphs.create import GraphCreator
+from anemoi.graphs.edges import CutOffEdges, ReversedCutOffEdges
 from anemoi.graphs.edges.attributes import (
     AttributeFromSourceNode,
     AttributeFromTargetNode,
@@ -25,8 +26,11 @@ from anemoi.graphs.edges.attributes import (
     EdgeDirection,
     EdgeLength,
     GaussianDistanceWeights,
+    PatchSlot,
     RadialBasisFeatures,
+    bearing_components,
 )
+from anemoi.graphs.nodes import TriNodes
 from anemoi.graphs.schemas.base_graph import BaseGraphSchema
 from anemoi.graphs.schemas.edge_attributes_schemas import EdgeAttributeSchema
 from anemoi.utils.config import DotDict
@@ -412,3 +416,52 @@ def test_graph_with_edge_attribute_from_source_node_validates_and_builds(
 
     edges = graph[("test_nodes", "to", "test_nodes")]
     assert edges["disc_weight"].shape[0] == edges.edge_index.shape[1]
+
+
+def _patch_graph(refinement: int, cutoff_km: float) -> HeteroData:
+    """A refined icosahedron, tokens one or two levels coarser, and the edges between them in both directions."""
+    graph = HeteroData()
+    TriNodes(2 + refinement, "data").update_graph(graph)
+    TriNodes(2, "hidden").update_graph(graph)
+    CutOffEdges("data", "hidden", cutoff_distance_km=cutoff_km).update_graph(graph)
+    ReversedCutOffEdges("hidden", "data", cutoff_distance_km=cutoff_km).update_graph(graph)
+    return graph
+
+
+@pytest.mark.parametrize(("refinement", "num_slots"), [(1, 7), (2, 19)])
+def test_patch_slots(refinement, num_slots):
+    """Both directions give the same patches, whose slots lie on a hexagon seen from the token."""
+    graph = _patch_graph(refinement, 1070)
+    patches = []
+    for source, target in (("data", "hidden"), ("hidden", "data")):
+        edge_index = graph[source, "to", target].edge_index
+        slots = PatchSlot()((graph[source], graph[target]), edge_index).squeeze(-1).long()
+        point, token = edge_index if target == "hidden" else edge_index.flip(0)
+        patch = torch.full((graph["hidden"].num_nodes, num_slots), -1)
+        patch[token, slots] = point.long()
+        patches.append(patch)
+    patch = patches[0]
+    assert torch.equal(patch, patches[1])
+    assert (patch < 0).sum() == 12 * (num_slots // 6)
+
+    hexagons = (patch >= 0).all(dim=1)
+    x_token = graph["hidden"].x[hexagons].double()
+    torch.testing.assert_close(graph["data"].x[patch[hexagons, 0]].double(), x_token, atol=1e-6, rtol=0)
+    x_point = graph["data"].x[patch[hexagons, 1:].flatten()].double()
+    east, north = bearing_components(x_token.repeat_interleave(num_slots - 1, dim=0), x_point)
+    angle = torch.rad2deg(torch.atan2(-east, north)).reshape(-1, num_slots - 1)
+    assert angle[:, 0].abs().max() < 40  # slot 1 is the neighbour nearest to north
+    turn = angle - angle[:, :1]
+    expected = 60.0 * torch.arange(6)
+    expected = torch.cat([expected, expected + 30, expected])[: num_slots - 1]
+    assert ((turn - expected + 180) % 360 - 180).abs().max() < 20
+    distance = torch.hypot(east, north).reshape(-1, num_slots - 1)
+    assert num_slots == 7 or distance[:, :6].max() < distance[:, 6:].min()
+
+
+@pytest.mark.parametrize("cutoff_km", [900, 1300])
+def test_patch_slots_need_whole_patches(cutoff_km):
+    graph = _patch_graph(2, cutoff_km)
+    edge_index = graph["data", "to", "hidden"].edge_index
+    with pytest.raises(ValueError, match="7 or 19 points"):
+        PatchSlot()((graph["data"], graph["hidden"]), edge_index)
