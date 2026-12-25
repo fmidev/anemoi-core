@@ -77,6 +77,46 @@ For the training-side CRPS setup, including loss, truncation, and
 ensemble-specific configuration changes, see
 :ref:`anemoi-training:ensemble-crps-training`.
 
+*****************************************************
+ Forcing-conditioned Encoder-Processor-Decoder Model
+*****************************************************
+
+This model has tokens on a refined icosahedron that hold every value of
+their patch of the data grid, the same icosahedron one or two levels
+finer. The forcings of the patch at the input and the target time
+condition each layer of the processor. The graph needs the edge
+attribute ``PatchSlot`` between the data and the hidden nodes in both
+directions.
+
+.. code:: yaml
+
+   model:
+     _target_: anemoi.models.models.conditioned_encoder_processor_decoder.AnemoiForcingConditionedModelEncProcDec
+   forcing_conditioning:
+     dataset: data
+     input_variables: [insolation, lsm]
+     target_variables: [insolation]
+     num_channels: 64 # condition_shape of the ConditionalLayerNorm in the processor
+   encoders:
+     "0":
+       mapper:
+         _target_: anemoi.models.layers.mapper.PatchGatherMapper
+         num_slots: 19 # 7 if the tokens are one level coarser than the data
+         sub_graph_edge_attributes: [patch_slot, edge_dirs, edge_length]
+         # ... mapper configuration
+   decoders:
+     "0":
+       mapper:
+         _target_: anemoi.models.layers.mapper.PatchScatterMapper
+         num_slots: 19
+         sub_graph_edge_attributes: [patch_slot]
+         # ... mapper configuration
+
+.. autoclass:: anemoi.models.models.conditioned_encoder_processor_decoder.AnemoiForcingConditionedModelEncProcDec
+   :members:
+   :no-undoc-members:
+   :show-inheritance:
+
 **********************************************
  Hierarchical Encoder-Processor-Decoder Model
 **********************************************

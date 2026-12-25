@@ -993,6 +993,7 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         shard_sizes_hidden: ShardSizes,
         batch_size: int,
         model_comm_group: ProcessGroup | None = None,
+        **processor_kwargs,
     ) -> Tensor:
         """Turn the aggregated latent on ``hidden_name`` into the latent the decoders read.
 
@@ -1006,6 +1007,7 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             shard_sizes_hidden=shard_sizes_hidden,
             batch_size=batch_size,
             model_comm_group=model_comm_group,
+            **processor_kwargs,
         )
 
         if self.latent_skip:
@@ -1127,6 +1129,7 @@ class AnemoiModelEncProcDec(BaseGraphModel):
         target_template: dict[str, "BaseTemplate"],
         *,
         model_comm_group: Optional[ProcessGroup] = None,
+        processor_kwargs: Optional[dict[str, Tensor]] = None,
         **kwargs,
     ) -> Batch:
         """Forward pass of the model.
@@ -1145,6 +1148,8 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             What to predict per decoded dataset: the output variables and target nodes.
         model_comm_group : Optional[ProcessGroup], optional
             Model communication group, by default None.
+        processor_kwargs : Optional[dict[str, Tensor]], optional
+            Further arguments of the processor, e.g. ``cond``, by default None.
         **kwargs
             Additional keyword arguments forwarded to the mappers and processor.
 
@@ -1229,6 +1234,7 @@ class AnemoiModelEncProcDec(BaseGraphModel):
             shard_sizes_hidden=shard_sizes_hidden,
             batch_size=batch_size,
             model_comm_group=model_comm_group,
+            **(processor_kwargs or {}),
         )
 
         # Decoder

@@ -55,6 +55,9 @@ class DefinedModels(str, Enum):
     ANEMOI_MODEL_ENC_PROC_DEC_SHORT = "anemoi.models.models.AnemoiModelEncProcDec"
     ANEMOI_ENS_MODEL_ENC_PROC_DEC = "anemoi.models.models.ens_encoder_processor_decoder.AnemoiEnsModelEncProcDec"
     ANEMOI_ENS_MODEL_ENC_PROC_DEC_SHORT = "anemoi.models.models.AnemoiEnsModelEncProcDec"
+    ANEMOI_FORCING_CONDITIONED_MODEL_ENC_PROC_DEC = (
+        "anemoi.models.models.conditioned_encoder_processor_decoder.AnemoiForcingConditionedModelEncProcDec"
+    )
     ANEMOI_MODEL_HIER_ENC_PROC_DEC = "anemoi.models.models.hierarchical.AnemoiModelEncProcDecHierarchical"
     ANEMOI_MODEL_HIER_ENC_PROC_DEC_SHORT = "anemoi.models.models.AnemoiModelEncProcDecHierarchical"
     ANEMOI_TRANSPORT_MODEL_ENC_PROC_DEC = (
@@ -363,6 +366,29 @@ class EnsModelSchema(BaseModelSchema):
     "Whether to condition the noise injection on the residual connection."
 
 
+class ForcingConditionedModel(Model):
+    target_: Literal[DefinedModels.ANEMOI_FORCING_CONDITIONED_MODEL_ENC_PROC_DEC] = Field(..., alias="_target_")
+    "Model object defined in anemoi.models.model."
+
+
+class ForcingConditioningSchema(BaseModel):
+    dataset: str
+    "Dataset whose forcings condition the processor; its encoder is a PatchGatherMapper."
+    input_variables: list[str]
+    "Forcing variables read at the input time."
+    target_variables: list[str]
+    "Forcing variables read at the target time."
+    num_channels: PositiveInt = Field(examples=[64])
+    "Width of the condition, the condition_shape of the processor's layer norms."
+
+
+class ForcingConditionedModelSchema(BaseModelSchema):
+    model: ForcingConditionedModel
+    "Model schema."
+    forcing_conditioning: ForcingConditioningSchema
+    "Forcings of each token's patch that condition the processor."
+
+
 class TransportModelSchema(BaseModelSchema):
     model: TransportModel = Field(default_factory=TransportModel)
     "Transport model schema."
@@ -452,6 +478,7 @@ class HierarchicalModelSchema(BaseModelSchema):
 ModelSchema = Union[
     BaseModelSchema,
     EnsModelSchema,
+    ForcingConditionedModelSchema,
     HierarchicalModelSchema,
     TransportModelSchema,
     TransportTendModelSchema,
