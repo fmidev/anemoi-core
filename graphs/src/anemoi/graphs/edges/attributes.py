@@ -360,9 +360,9 @@ class PatchSlot(BasePositionalBuilder):
     neighbours and, two levels finer, the second ring.
 
     Slot 0 is the token, and slots 1 to 6 are the first ring, counter-clockwise from the point nearest to
-    north (the western one of two that are equally near). In the second ring, slots 13 to 18 lie behind
-    slots 1 to 6, and slots 7 to 12 follow these counter-clockwise. The last slot of each six is absent at
-    the 12 pentagons.
+    north (the western one of two whose angles from north differ by less than 0.002 rad). In the second
+    ring, slots 13 to 18 lie behind slots 1 to 6, and slots 7 to 12 follow these counter-clockwise. The last
+    slot of each six is absent at the 12 pentagons.
 
     Attributes
     ----------
