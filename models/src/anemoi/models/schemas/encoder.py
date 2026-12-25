@@ -90,6 +90,17 @@ class TransformerEncoderSchema(TransformerModelComponent):
         return check_neighbourhood_attention(self)
 
 
+class PatchGatherMapperSchema(PointWiseMapperComponent):
+    target_: Literal["anemoi.models.layers.mapper.PatchGatherMapper"] = Field(..., alias="_target_")
+    "Patch encoder object from anemoi.models.layers.mapper."
+    num_channels: NonNegativeInt = Field(example=512)
+    "Width of the tokens."
+    num_slots: Literal[7, 19] = Field(example=19)
+    "Number of slots per token: 7 for tokens one refinement level above the data grid, 19 for two."
+    sub_graph_edge_attributes: list[str] = Field(example=["patch_slot", "edge_dirs", "edge_length"])
+    "Edge attributes to consider in the model component features. The first one is the PatchSlot."
+
+
 class PointWiseForwardMapperSchema(PointWiseMapperComponent):
     target_: Literal["anemoi.models.layers.mapper.PointWiseForwardMapper"] = Field(..., alias="_target_")
     "Point-wise encoder object from anemoi.models.layers.mapper."

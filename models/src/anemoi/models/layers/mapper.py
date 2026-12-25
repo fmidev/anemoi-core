@@ -11,6 +11,7 @@
 import logging
 import os
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from typing import Optional
 
 import torch
@@ -18,8 +19,10 @@ from torch import Tensor, nn
 from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import offload_wrapper
 from torch.distributed.distributed_c10d import ProcessGroup
 from torch_geometric.typing import Adj, PairTensor
+from torch_geometric.utils import scatter
 
-from anemoi.models.distributed.graph import ensure_sharded, gather_tensor
+from anemoi.models.distributed.graph import ensure_sharded, gather_tensor, halo_exchange
+from anemoi.models.distributed.halo import build_halo_info
 from anemoi.models.distributed.khop_edges import (
     GraphPartition,
     build_graph_partition,
@@ -29,6 +32,7 @@ from anemoi.models.distributed.khop_edges import (
     shard_graph_to_local,
 )
 from anemoi.models.distributed.shapes import BipartiteGraphShardInfo
+from anemoi.models.distributed.utils import model_is_distributed
 from anemoi.models.layers.block import GraphConvMapperBlock, GraphTransformerMapperBlock, TransformerMapperBlock
 from anemoi.models.layers.data_extractor import build_data_extractor
 from anemoi.models.layers.mlp import MLP, MLPImplementation
@@ -1782,3 +1786,131 @@ class TransformerBackwardMapper(TransformerBaseMapper):
 
     def post_process(self, x_dst):
         return run_in_precision(self.node_data_extractor, x_dst, self.data_extractor_precision)
+
+
+class PatchMapper(BaseMapper, ABC):
+    """Mapper between grid points and tokens that have a slot for every point of their patch.
+
+    The first edge attribute is the :class:`~anemoi.graphs.edges.attributes.PatchSlot`. The features of the
+    destination nodes are not used.
+    """
+
+    def __init__(self, *, num_channels: int, num_slots: int, **kwargs) -> None:
+        """Initialize PatchMapper.
+
+        Parameters
+        ----------
+        num_channels : int
+            Width of the tokens
+        num_slots : int
+            Number of slots per token, 7 or 19
+        **kwargs : dict
+            Arguments of :class:`BaseMapper`
+        """
+        super().__init__(hidden_dim=num_channels, **kwargs)
+        self.num_slots = num_slots
+
+    def pre_process(self, x: Tensor) -> Tensor:
+        return x
+
+    def post_process(self, x_dst: Tensor) -> Tensor:
+        return x_dst
+
+    @abstractmethod
+    def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
+        """Compute the output at ``num_dst`` destination nodes from all their edges."""
+
+    def forward(
+        self,
+        x: PairTensor,
+        batch_size: int,
+        shard_info: BipartiteGraphShardInfo,
+        edge_attr: Tensor,
+        edge_index: Adj,
+        model_comm_group: Optional[ProcessGroup] = None,
+        keep_x_dst_sharded: bool = False,
+        **kwargs,
+    ) -> Tensor:
+        refuse_dropout_when_sharded(self, model_comm_group)
+        x_src, x_dst = x
+        num_dst, shard_sizes_dst = x_dst.shape[0], shard_info.dst_nodes
+        if model_is_distributed(model_comm_group):
+            # Fetch only the source nodes that the edges of this rank read
+            x_src, shard_sizes_src = ensure_sharded(x_src, 0, shard_info.src_nodes, model_comm_group)
+            shard_info = replace(shard_info, src_nodes=shard_sizes_src)
+            partition = build_graph_partition_from_shard_info(edge_index, (x_src, x_dst), shard_info, model_comm_group)
+            halo_info = build_halo_info(partition, edge_index, model_comm_group, shard_info.edges)
+            x_src = halo_exchange(x_src, halo_info, model_comm_group)
+            edge_index = halo_info.edge_index_local
+            num_dst, shard_sizes_dst = halo_info.num_local_dst_nodes, partition.dst_splits
+
+        out_dst = maybe_checkpoint(
+            self.map_patches, self.gradient_checkpointing, self.pre_process(x_src), edge_attr, edge_index, num_dst
+        )
+        out_dst = self.post_process(out_dst)
+        return out_dst if keep_x_dst_sharded else gather_tensor(out_dst, 0, shard_sizes_dst, model_comm_group)
+
+
+class PatchGatherMapper(PatchMapper):
+    """Patch Mapper from data -> hidden: one linear layer on the values of all points of a token's patch.
+
+    Edge attributes after the slot are read as further values of the point. Absent slots are zero.
+    """
+
+    def __init__(self, *, edge_dim: int, **kwargs) -> None:
+        """Initialize PatchGatherMapper.
+
+        Parameters
+        ----------
+        edge_dim : int
+            Number of edge attributes, with the slot
+        **kwargs : dict
+            Arguments of :class:`PatchMapper`
+        """
+        super().__init__(**kwargs)
+        self.projection = self.layer_factory.Linear(
+            self.num_slots * (self.in_channels_src + edge_dim - 1), self.hidden_dim
+        )
+
+    def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
+        src, dst = edge_index.long()
+        values = torch.cat((x_src[src], edge_attr[:, 1:]), dim=1)
+        patches = values.new_zeros(num_dst, self.num_slots, values.shape[1])
+        patches[dst, edge_attr[:, 0].long()] = values
+        return self.projection(patches.flatten(1))
+
+    def forward(self, x: PairTensor, *args, **kwargs) -> PairTensor:
+        return x[0], super().forward(x, *args, **kwargs)
+
+
+class PatchScatterMapper(PatchMapper):
+    """Patch Mapper from hidden -> data: a linear readout of every slot, averaged over the tokens of a point."""
+
+    def __init__(
+        self, *, initialise_data_extractor_zero: bool = False, readout_scale: Optional[list[float]] = None, **kwargs
+    ) -> None:
+        """Initialize PatchScatterMapper.
+
+        Parameters
+        ----------
+        initialise_data_extractor_zero : bool, optional
+            Whether to initialise the weights of the readout to zero, by default False
+        readout_scale : list[float], optional
+            Multiplier of each output channel, applied in float32, by default None
+        **kwargs : dict
+            Arguments of :class:`PatchMapper`
+        """
+        super().__init__(**kwargs)
+        self.readout = self.layer_factory.Linear(self.in_channels_src, self.num_slots * self.out_channels_dst)
+        nn.init.zeros_(self.readout.bias)
+        if initialise_data_extractor_zero:
+            nn.init.zeros_(self.readout.weight)
+        self.register_buffer("readout_scale", None if readout_scale is None else torch.tensor(readout_scale))
+
+    def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
+        src, dst = edge_index.long()
+        patches = self.readout(x_src).unflatten(1, (self.num_slots, self.out_channels_dst))
+        return scatter(patches[src, edge_attr[:, 0].long()], dst, dim=0, dim_size=num_dst, reduce="mean")
+
+    def post_process(self, x_dst: Tensor) -> Tensor:
+        return x_dst if self.readout_scale is None else x_dst.float() * self.readout_scale.float()
