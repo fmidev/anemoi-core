@@ -361,8 +361,10 @@ class PatchSlot(BasePositionalBuilder):
 
     Slot 0 is the token, and slots 1 to 6 are the first ring, counter-clockwise from the point nearest to
     north (the western one of two whose angles from north differ by less than 0.002 rad). In the second
-    ring, slots 13 to 18 lie behind slots 1 to 6, and slots 7 to 12 follow these counter-clockwise. The last
-    slot of each six is absent at the 12 pentagons.
+    ring, slots 13 to 18 lie behind slots 1 to 6, and slots 7 to 12 follow these counter-clockwise.
+
+    The 12 pentagons have five points in place of six, 72 degrees apart. These are numbered in the same way
+    without the last of each six, plus the number of slots, which tells the patch mappers to interpolate.
 
     Attributes
     ----------
@@ -417,6 +419,7 @@ class PatchSlot(BasePositionalBuilder):
         slot = rank((angle - angle_first[token] + 0.1) % (2 * np.pi), ring)
         behind, half = 1 - (slot - num_neighbours - 1) % 2, (slot - num_neighbours - 1) // 2
         slot = np.where(ring == 2, 7 + half + 6 * behind, slot)
+        slot = np.where((ring > 0) & (num_neighbours == 5), slot + num_slots, slot)
         return torch.as_tensor(slot, dtype=torch.float32, device=self.device).unsqueeze(-1)
 
 

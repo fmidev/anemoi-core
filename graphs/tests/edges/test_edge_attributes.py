@@ -437,8 +437,10 @@ def test_patch_slots(refinement, num_slots):
         edge_index = graph[source, "to", target].edge_index
         slots = PatchSlot()((graph[source], graph[target]), edge_index).squeeze(-1).long()
         point, token = edge_index if target == "hidden" else edge_index.flip(0)
+        of_pentagon = torch.bincount(token)[token] < num_slots
+        assert torch.equal(slots >= num_slots, of_pentagon & (slots > 0))
         patch = torch.full((graph["hidden"].num_nodes, num_slots), -1)
-        patch[token, slots] = point.long()
+        patch[token, slots % num_slots] = point.long()
         patches.append(patch)
     patch = patches[0]
     assert torch.equal(patch, patches[1])

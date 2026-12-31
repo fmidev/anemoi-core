@@ -1788,11 +1788,41 @@ class TransformerBackwardMapper(TransformerBaseMapper):
         return run_in_precision(self.node_data_extractor, x_dst, self.data_extractor_precision)
 
 
+def pentagon_interpolation(num_slots: int) -> Tensor:
+    """Interpolation from the points of a pentagon to the slots of a hexagon.
+
+    The five values of a ring, 72 degrees apart, determine its Fourier series up to wavenumber 2. The matrix
+    E of a ring evaluates this series at the six slots, 60 degrees apart, so that E^T E = 6/5 I. The pseudo-inverse
+    5/6 E^T evaluates the series of six slots, up to wavenumber 2, at the five points.
+
+    Parameters
+    ----------
+    num_slots : int
+        Number of slots per token, 7 or 19
+
+    Returns
+    -------
+    Tensor
+        Weights of shape (num_slots, num_slots): one at the centre, E for each ring, and zero in the columns of
+        the points that a pentagon lacks
+    """
+    weights = torch.zeros(num_slots, num_slots, dtype=torch.float64)
+    weights[0, 0] = 1
+    for first in range(1, num_slots, 6):
+        between = first == 7  # the ring's points lie between those of the first ring
+        slot = torch.deg2rad(60.0 * torch.arange(6, dtype=torch.float64) + 30 * between)
+        point = torch.deg2rad(72.0 * torch.arange(5, dtype=torch.float64) + 36 * between)
+        angle = slot[:, None] - point
+        weights[first : first + 6, first : first + 5] = (1 + 2 * torch.cos(angle) + 2 * torch.cos(2 * angle)) / 5
+    return weights.float()
+
+
 class PatchMapper(BaseMapper, ABC):
     """Mapper between grid points and tokens that have a slot for every point of their patch.
 
-    The first edge attribute is the :class:`~anemoi.graphs.edges.attributes.PatchSlot`. The features of the
-    destination nodes are not used.
+    The first edge attribute is the :class:`~anemoi.graphs.edges.attributes.PatchSlot`. The rings of the 12
+    pentagons are interpolated between their five points and six slots (:func:`pentagon_interpolation`). The
+    features of the destination nodes are not used.
     """
 
     def __init__(self, *, num_channels: int, num_slots: int, **kwargs) -> None:
@@ -1809,6 +1839,7 @@ class PatchMapper(BaseMapper, ABC):
         """
         super().__init__(hidden_dim=num_channels, **kwargs)
         self.num_slots = num_slots
+        self.register_buffer("interpolation", pentagon_interpolation(num_slots), persistent=False)
 
     def pre_process(self, x: Tensor) -> Tensor:
         return x
@@ -1854,7 +1885,7 @@ class PatchMapper(BaseMapper, ABC):
 class PatchGatherMapper(PatchMapper):
     """Patch Mapper from data -> hidden: one linear layer on the values of all points of a token's patch.
 
-    Edge attributes after the slot are read as further values of the point. Absent slots are zero.
+    Edge attributes after the slot are read as further values of the point.
     """
 
     def __init__(self, *, edge_dim: int, **kwargs) -> None:
@@ -1874,9 +1905,14 @@ class PatchGatherMapper(PatchMapper):
 
     def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
         src, dst = edge_index.long()
+        slots = edge_attr[:, 0].long()
         values = torch.cat((x_src[src], edge_attr[:, 1:]), dim=1)
         patches = values.new_zeros(num_dst, self.num_slots, values.shape[1])
-        patches[dst, edge_attr[:, 0].long()] = values
+        patches[dst, slots % self.num_slots] = values
+        pentagons = dst[slots == self.num_slots + 1]
+        # Products and sums stay in the precision of the data under autocast, which matmul does not
+        interpolated = (self.interpolation[..., None] * patches[pentagons][:, None]).sum(dim=2)
+        patches[pentagons] = interpolated.type_as(patches)
         return self.projection(patches.flatten(1))
 
     def forward(self, x: PairTensor, *args, **kwargs) -> PairTensor:
@@ -1909,8 +1945,13 @@ class PatchScatterMapper(PatchMapper):
 
     def map_patches(self, x_src: Tensor, edge_attr: Tensor, edge_index: Adj, num_dst: int) -> Tensor:
         src, dst = edge_index.long()
+        slots = edge_attr[:, 0].long()
         patches = self.readout(x_src).unflatten(1, (self.num_slots, self.out_channels_dst))
-        return scatter(patches[src, edge_attr[:, 0].long()], dst, dim=0, dim_size=num_dst, reduce="mean")
+        points = patches[src, slots % self.num_slots]
+        ring = slots > self.num_slots  # points of a pentagon's rings
+        weights = 5 / 6 * self.interpolation.T[slots[ring] - self.num_slots]
+        points[ring] = (weights[..., None] * patches[src[ring]]).sum(dim=1).type_as(points)
+        return scatter(points, dst, dim=0, dim_size=num_dst, reduce="mean")
 
     def post_process(self, x_dst: Tensor) -> Tensor:
         return x_dst if self.readout_scale is None else x_dst.float() * self.readout_scale.float()

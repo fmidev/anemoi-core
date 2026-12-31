@@ -86,7 +86,8 @@ their patch of the data grid, the same icosahedron one or two levels
 finer. The forcings of the patch at the input and the target time
 condition each layer of the processor. The graph needs the edge
 attribute ``PatchSlot`` between the data and the hidden nodes in both
-directions.
+directions. At the 12 pentagons, whose rings have five points in place
+of six, the mappers interpolate between the points and the six slots.
 
 .. code:: yaml
 
