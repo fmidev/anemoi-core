@@ -536,6 +536,7 @@ class GraphTransformerProcessor(BaseProcessor):
         shard_strategy: str = "edges",
         graph_attention_backend: str = "triton",
         edge_pre_mlp: bool = False,
+        mlp_every: int = 1,
         **kwargs,
     ) -> None:
         """Initialize GraphTransformerProcessor.
@@ -574,6 +575,8 @@ class GraphTransformerProcessor(BaseProcessor):
             Backend to use for graph transformer conv, options are "triton" and "pyg"
         edge_pre_mlp: bool, by default False
             Allow for edge feature mixing
+        mlp_every: int, by default 1
+            Only every mlp_every-th block (blocks mlp_every, 2 mlp_every, ...) has the MLP after its attention
         """
         super().__init__(
             num_channels=num_channels,
@@ -609,6 +612,12 @@ class GraphTransformerProcessor(BaseProcessor):
             edge_dim=edge_dim,
             edge_pre_mlp=edge_pre_mlp,
         )
+
+        if mlp_every < 1:
+            raise ValueError(f"mlp_every must be a positive integer, got {mlp_every}.")
+        for number, block in enumerate(self.proc, start=1):
+            if number % mlp_every:
+                block.layer_norm_mlp_dst = block.node_dst_mlp = None
 
         self.offload_layers(cpu_offload)
 

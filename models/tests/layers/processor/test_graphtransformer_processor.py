@@ -105,6 +105,27 @@ class TestGraphTransformerProcessor:
         assert processor.proc[0].projection.in_features == 96
         assert processor.proc[0].projection.out_features == graphtransformer_init.num_channels
 
+    @pytest.mark.parametrize("mlp_every", [1, 2, 3])
+    def test_mlp_every(self, graphtransformer_init, graph_provider, device, mlp_every):
+        config = asdict(graphtransformer_init)
+        config.update(num_layers=6, edge_dim=graph_provider.edge_dim, mlp_every=mlp_every)
+        processor = GraphTransformerProcessor(**config).to(device)
+        assert [block.node_dst_mlp is not None for block in processor.proc] == [
+            number % mlp_every == 0 for number in range(1, 7)
+        ]
+
+        x = torch.rand((self.NUM_NODES, graphtransformer_init.num_channels), device=device, requires_grad=True)
+        edge_attr, edge_index, _ = graph_provider.get_edges(batch_size=1)
+        shard_info = GraphShardInfo(nodes=[self.NUM_NODES], edges=[self.NUM_EDGES])
+        processor(x=x, batch_size=1, shard_info=shard_info, edge_attr=edge_attr, edge_index=edge_index).sum().backward()
+        assert all(parameter.grad is not None for parameter in processor.parameters())
+
+    def test_mlp_every_must_be_positive(self, graphtransformer_init, graph_provider):
+        config = asdict(graphtransformer_init)
+        config.update(edge_dim=graph_provider.edge_dim, mlp_every=0)
+        with pytest.raises(ValueError, match="mlp_every"):
+            GraphTransformerProcessor(**config)
+
     def test_forward(self, graphtransformer_processor, graphtransformer_init, graph_provider):
         batch_size = 1
 

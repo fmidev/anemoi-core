@@ -1255,6 +1255,7 @@ class GraphTransformerProcessorBlock(GraphTransformerBaseBlock):
         out = torch.cat([self.projection(chunk) for chunk in torch.tensor_split(out + x_r, num_chunks, dim=0)], dim=0)
 
         out = out + x_skip
-        nodes_new = self.run_node_dst_mlp(out, **cond_kwargs) + out
+        # None in the blocks without MLP (GraphTransformerProcessor mlp_every)
+        nodes_new = out if self.node_dst_mlp is None else self.run_node_dst_mlp(out, **cond_kwargs) + out
 
         return nodes_new, edge_attr

@@ -89,6 +89,13 @@ attribute ``PatchSlot`` between the data and the hidden nodes in both
 directions. At the 12 pentagons, whose rings have five points in place
 of six, the mappers interpolate between the points and the six slots.
 
+The tokens can also be the data points themselves (``num_slots: 1``, a
+``TriNodes`` hidden grid on the points of the data, and edges to the own
+point only, for example a cut-off below the point spacing). Such edges
+have length zero and no direction: give both mappers ``patch_slot`` as
+the only edge attribute. The processor option ``mlp_every: n`` keeps the
+MLP in every n-th block only.
+
 .. code:: yaml
 
    model:
@@ -102,7 +109,7 @@ of six, the mappers interpolate between the points and the six slots.
      "0":
        mapper:
          _target_: anemoi.models.layers.mapper.PatchGatherMapper
-         num_slots: 19 # 7 if the tokens are one level coarser than the data
+         num_slots: 19 # 7 and 1 if the tokens are one and no level coarser than the data
          sub_graph_edge_attributes: [patch_slot, edge_dirs, edge_length]
          # ... mapper configuration
    decoders:
