@@ -470,7 +470,7 @@ def test_patch_slots_of_one_point():
         assert torch.equal(slots, torch.zeros(graph["hidden"].num_nodes, 1))
 
 
-@pytest.mark.parametrize("case", ["missing", "twice", "other"])
+@pytest.mark.parametrize("case", ["missing", "twice", "other", "point_twice", "ring"])
 def test_patch_slots_need_the_own_point(case):
     graph = _patch_graph(0, 1070)
     edge_index = graph["data", "to", "hidden"].edge_index.clone()
@@ -478,9 +478,14 @@ def test_patch_slots_need_the_own_point(case):
         edge_index = edge_index[:, 1:]
     elif case == "twice":
         edge_index = torch.cat((edge_index, edge_index[:, :1]), dim=1)
-    else:  # two tokens exchange their points
+    elif case == "other":  # two tokens exchange their points
         edge_index[0, :2] = edge_index[0, :2].flip(0)
-    with pytest.raises(ValueError, match="1, 7 or 19 points"):
+    elif case == "point_twice":  # two points 5e-6 rad apart, both within round-off of one token
+        graph["data"].x = graph["hidden"].x = torch.tensor([[0.0, 0.0], [0.0, 5e-6]])
+        edge_index = torch.tensor([[0, 1], [0, 0]])
+    else:  # the first ring too: seven points at a hexagon and six at a pentagon
+        edge_index = _patch_graph(0, 2100)["data", "to", "hidden"].edge_index
+    with pytest.raises(ValueError, match="its own point only"):
         PatchSlot()((graph["data"], graph["hidden"]), edge_index)
 
 
@@ -488,5 +493,5 @@ def test_patch_slots_need_the_own_point(case):
 def test_patch_slots_need_whole_patches(cutoff_km):
     graph = _patch_graph(2, cutoff_km)
     edge_index = graph["data", "to", "hidden"].edge_index
-    with pytest.raises(ValueError, match="1, 7 or 19 points"):
+    with pytest.raises(ValueError, match="7 or 19 points"):
         PatchSlot()((graph["data"], graph["hidden"]), edge_index)

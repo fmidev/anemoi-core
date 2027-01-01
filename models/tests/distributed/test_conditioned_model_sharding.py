@@ -41,7 +41,7 @@ CHANNELS = 16
 VARIABLES = ["a", "b", "f", "s"]  # "f" and "s" are forcings, "s" does not vary in time
 
 
-def _model_config(num_slots: int) -> DictConfig:
+def _model_config(num_slots: int, mlp_every: int = 1) -> DictConfig:
     kernels = {"Linear": {"_target_": "torch.nn.Linear"}, "Activation": {"_target_": "torch.nn.GELU"}}
     layer_norm = {
         "_target_": "anemoi.models.layers.normalization.ConditionalLayerNorm",
@@ -83,6 +83,7 @@ def _model_config(num_slots: int) -> DictConfig:
                 "num_chunks": 2,
                 "num_channels": CHANNELS,
                 "num_heads": 2,
+                "mlp_every": mlp_every,
                 "mlp_hidden_ratio": 2,
                 "qk_norm": False,
                 "cpu_offload": False,
@@ -104,7 +105,7 @@ def _model_config(num_slots: int) -> DictConfig:
     )
 
 
-def _build_model(num_slots: int) -> tuple[torch.nn.Module, dict[str, Batch]]:
+def _build_model(num_slots: int, mlp_every: int = 1) -> tuple[torch.nn.Module, dict[str, Batch]]:
     """The model with random weights, and a batch of one sample."""
     graph = build_patch_graph(num_slots)
     MultiScaleEdges("hidden", "hidden", x_hops=1, scale_resolutions=RESOLUTION).update_graph(graph)
@@ -113,7 +114,7 @@ def _build_model(num_slots: int) -> tuple[torch.nn.Module, dict[str, Batch]]:
     statistics = {"mean": np.zeros(4), "stdev": np.ones(4), "minimum": -np.ones(4), "maximum": np.ones(4)}
     torch.manual_seed(0)
     model = AnemoiForcingConditionedModelEncProcDec(
-        model_config=_model_config(num_slots),
+        model_config=_model_config(num_slots, mlp_every),
         static_graph_data=graph.to("cpu"),
         dynamic_graph_config=DotDict({"nodes": {}, "edges": {}}),
         data_indices={
@@ -142,9 +143,9 @@ def _build_model(num_slots: int) -> tuple[torch.nn.Module, dict[str, Batch]]:
     return model.to(DTYPE), batches
 
 
-def _split_model_matches_whole_model(rank, world_size, device, group, num_slots):
+def _split_model_matches_whole_model(rank, world_size, device, group, num_slots, mlp_every=1):
     del device  # CPU only, for float64
-    reference, batches = _build_model(num_slots)
+    reference, batches = _build_model(num_slots, mlp_every)
     model = deepcopy(reference)
     output_ref = _forward(reference, batches, False, group=None)
     weights = {"data": torch.randn(_flat_output(output_ref["data"]).shape, dtype=DTYPE)}
@@ -165,8 +166,11 @@ def _split_model_matches_whole_model(rank, world_size, device, group, num_slots)
 
 
 @pytest.mark.distributed
+@pytest.mark.parametrize("mlp_every", [1, 2])
 @pytest.mark.parametrize("num_slots", [1, 7, 19])
-def test_split_model_matches_whole_model(num_slots: int, distributed_backend: str, distributed_world_size: int) -> None:
+def test_split_model_matches_whole_model(
+    num_slots: int, mlp_every: int, distributed_backend: str, distributed_world_size: int
+) -> None:
     if distributed_backend == "nccl":
         pytest.skip("Runs in float64 on the CPU.")
     _run_distributed_test(
@@ -174,4 +178,5 @@ def test_split_model_matches_whole_model(num_slots: int, distributed_backend: st
         backend=distributed_backend,
         world_size=distributed_world_size,
         num_slots=num_slots,
+        mlp_every=mlp_every,
     )
