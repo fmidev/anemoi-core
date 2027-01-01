@@ -1798,7 +1798,7 @@ def pentagon_interpolation(num_slots: int) -> Tensor:
     Parameters
     ----------
     num_slots : int
-        Number of slots per token, 7 or 19
+        Number of slots per token, 1, 7 or 19
 
     Returns
     -------
@@ -1833,7 +1833,7 @@ class PatchMapper(BaseMapper, ABC):
         num_channels : int
             Width of the tokens
         num_slots : int
-            Number of slots per token, 7 or 19
+            Number of slots per token, 1, 7 or 19
         **kwargs : dict
             Arguments of :class:`BaseMapper`
         """

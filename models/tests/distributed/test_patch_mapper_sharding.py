@@ -91,7 +91,7 @@ def _split_matches_whole_grid(rank, world_size, device, group, mapper, num_slots
 
 @pytest.mark.distributed
 @pytest.mark.parametrize("split", ["balanced", "uneven"])
-@pytest.mark.parametrize("num_slots", [7, 19])
+@pytest.mark.parametrize("num_slots", [1, 7, 19])
 @pytest.mark.parametrize("mapper", ["gather", "scatter"])
 def test_split_matches_whole_grid(mapper, num_slots, split, distributed_backend, distributed_world_size) -> None:
     _run_distributed_test(

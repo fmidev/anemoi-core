@@ -357,7 +357,8 @@ class PatchSlot(BasePositionalBuilder):
     The points are a refined icosahedron and the tokens, the smaller node set, the same icosahedron one or
     two levels coarser. The edges, in either direction, connect every token to the 7 or 19 points of its
     patch, for example with `CutOffEdges` and `ReversedCutOffEdges`: the token itself, its ring of
-    neighbours and, two levels finer, the second ring.
+    neighbours and, two levels finer, the second ring. With the tokens on the data grid itself, every token is
+    connected to its own point only, in slot 0.
 
     Slot 0 is the token, and slots 1 to 6 are the first ring, counter-clockwise from the point nearest to
     north (the western one of two whose angles from north differ by less than 0.002 rad). In the second
@@ -393,13 +394,16 @@ class PatchSlot(BasePositionalBuilder):
 
         size = np.bincount(token, minlength=len(coords[side]))
         num_slots = size.max()
+        # One edge per token, which ends at the token itself: the distance is round-off in the coordinates
+        if num_slots == 1 and len(size) == len(coords[1 - side]) and size.min() == 1 and distance.max() < 1e-5:
+            return torch.zeros((len(token), 1), dtype=torch.float32, device=self.device)
         absent = num_slots // 6  # at a pentagon
         if (
             num_slots not in (7, 19)
             or np.sum(size == num_slots - absent) != 12
             or np.sum(size == num_slots) != len(size) - 12
         ):
-            raise ValueError("The edges do not connect every token to the 7 or 19 points of its patch.")
+            raise ValueError("The edges do not connect every token to the 1, 7 or 19 points of its patch.")
         start = np.cumsum(size) - size
 
         def rank(*keys: np.ndarray) -> np.ndarray:

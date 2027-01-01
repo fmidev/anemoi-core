@@ -461,9 +461,32 @@ def test_patch_slots(refinement, num_slots):
     assert num_slots == 7 or distance[:, :6].max() < distance[:, 6:].min()
 
 
+def test_patch_slots_of_one_point():
+    """With the tokens on the data grid every point is in slot 0 of its own token, in both directions."""
+    graph = _patch_graph(0, 1070)
+    for source, target in (("data", "hidden"), ("hidden", "data")):
+        edge_index = graph[source, "to", target].edge_index
+        slots = PatchSlot()((graph[source], graph[target]), edge_index)
+        assert torch.equal(slots, torch.zeros(graph["hidden"].num_nodes, 1))
+
+
+@pytest.mark.parametrize("case", ["missing", "twice", "other"])
+def test_patch_slots_need_the_own_point(case):
+    graph = _patch_graph(0, 1070)
+    edge_index = graph["data", "to", "hidden"].edge_index.clone()
+    if case == "missing":
+        edge_index = edge_index[:, 1:]
+    elif case == "twice":
+        edge_index = torch.cat((edge_index, edge_index[:, :1]), dim=1)
+    else:  # two tokens exchange their points
+        edge_index[0, :2] = edge_index[0, :2].flip(0)
+    with pytest.raises(ValueError, match="1, 7 or 19 points"):
+        PatchSlot()((graph["data"], graph["hidden"]), edge_index)
+
+
 @pytest.mark.parametrize("cutoff_km", [900, 1300])
 def test_patch_slots_need_whole_patches(cutoff_km):
     graph = _patch_graph(2, cutoff_km)
     edge_index = graph["data", "to", "hidden"].edge_index
-    with pytest.raises(ValueError, match="7 or 19 points"):
+    with pytest.raises(ValueError, match="1, 7 or 19 points"):
         PatchSlot()((graph["data"], graph["hidden"]), edge_index)

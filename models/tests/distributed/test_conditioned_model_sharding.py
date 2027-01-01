@@ -165,7 +165,7 @@ def _split_model_matches_whole_model(rank, world_size, device, group, num_slots)
 
 
 @pytest.mark.distributed
-@pytest.mark.parametrize("num_slots", [7, 19])
+@pytest.mark.parametrize("num_slots", [1, 7, 19])
 def test_split_model_matches_whole_model(num_slots: int, distributed_backend: str, distributed_world_size: int) -> None:
     if distributed_backend == "nccl":
         pytest.skip("Runs in float64 on the CPU.")

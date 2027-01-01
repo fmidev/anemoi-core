@@ -26,7 +26,7 @@ RESOLUTION = 2  # of the tokens
 def build_patch_graph(num_slots: int) -> HeteroData:
     """Data grid, tokens, and the edges between them in both directions."""
     graph = HeteroData()
-    TriNodes(RESOLUTION + {7: 1, 19: 2}[num_slots], "data").update_graph(graph)
+    TriNodes(RESOLUTION + {1: 0, 7: 1, 19: 2}[num_slots], "data").update_graph(graph)
     TriNodes(RESOLUTION, "hidden").update_graph(graph)
     for builder in (
         CutOffEdges("data", "hidden", cutoff_distance_km=1070),
@@ -62,7 +62,7 @@ def _identity_mappers(num_slots: int, channels: int) -> tuple[PatchGatherMapper,
 
 
 @pytest.mark.parametrize("batch_size", [1, 2])
-@pytest.mark.parametrize("num_slots", [7, 19])
+@pytest.mark.parametrize("num_slots", [1, 7, 19])
 def test_scatter_inverts_gather(num_slots: int, batch_size: int):
     """With identity weights the tokens hold every value of their patch, and the readout returns it."""
     graph = build_patch_graph(num_slots)

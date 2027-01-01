@@ -147,8 +147,8 @@ class PatchScatterMapperSchema(PointWiseMapperComponent):
     "Patch decoder object from anemoi.models.layers.mapper."
     num_channels: NonNegativeInt = Field(example=512)
     "Width of the tokens."
-    num_slots: Literal[7, 19] = Field(example=19)
-    "Number of slots per token: 7 for tokens one refinement level above the data grid, 19 for two."
+    num_slots: Literal[1, 7, 19] = Field(example=19)
+    "Number of slots per token: 1 for tokens on the data grid, 7 and 19 for tokens one and two levels coarser."
     sub_graph_edge_attributes: list[str] = Field(example=["patch_slot"])
     "Edge attributes to consider in the model component features. The first one is the PatchSlot."
     initialise_data_extractor_zero: bool = Field(default=False)
